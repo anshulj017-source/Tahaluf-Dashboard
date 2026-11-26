@@ -4,7 +4,7 @@
   "description": "Executive Performance Dashboard for Tahaluf Events",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#1a302e",
+  "background_color": "#06192c",
   "theme_color": "#0a2442",
   "orientation": "any",
   "icons": [
@@ -13,6 +13,18 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/logo-new.png",
