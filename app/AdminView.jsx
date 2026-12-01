@@ -113,6 +113,7 @@ export default function AdminView({
     }
   }, [visibleSections, activeSection, setActiveSection]);
   const [visited, setVisited] = useState({ events: true });
+  const [eventSyncTick, setEventSyncTick] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dirtyScopes, setDirtyScopes] = useState({});
   const [acknowledgedDraftSections, setAcknowledgedDraftSections] = useState(new Set());
@@ -956,13 +957,26 @@ export default function AdminView({
 
         {/* SECTION 1: EVENTS & DATA CONFIGURATION */}
         <div hidden={activeSection !== 'events'}>
-          <EventsAdmin currentUserEmail={currentUserEmail} initialEvents={initialEvents} onEventsSaved={onEventsSaved} />
+          <EventsAdmin
+            currentUserEmail={currentUserEmail}
+            initialEvents={initialEvents}
+            syncTick={eventSyncTick}
+            onEventsSaved={(updated) => {
+              onEventsSaved?.(updated);
+              setEventSyncTick(t => t + 1);
+            }}
+          />
         </div>
 
         <DataHealthAdmin
           active={active && activeSection === 'health'}
           currentUserEmail={currentUserEmail}
           userRole={userRole}
+          syncTick={eventSyncTick}
+          onEventsSynced={(updatedConfig) => {
+            if (updatedConfig?.events) onEventsSaved?.(updatedConfig.events);
+            setEventSyncTick(t => t + 1);
+          }}
           onIssueCountChange={setHealthIssueCount}
           onDashboardAlertsEnabledChange={setDashboardAlertsEnabled}
         />

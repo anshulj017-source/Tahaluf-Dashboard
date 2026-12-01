@@ -2601,3 +2601,67 @@ test('healthAlertPopup feature and /api/health-alerts delivery for non-admin vie
   assert.equal(filteredIssues.length, 1);
   assert.equal(filteredIssues[0].status, 'spend-cliff');
 });
+
+test('Health Audit close/ended status syncs bidirectionally with Events Manager closed & locked state', async () => {
+  const { mergeClosedEventsIntoActivityStatuses, getConfigEventIdsForHealthId } = await import('../lib/healthEventGroups.mjs');
+  const merged = mergeClosedEventsIntoActivityStatuses(
+    [
+      { id: 'leap-east-26', isClosed: true, closedAt: '2026-07-02T00:00:00.000Z', nextLaunchDate: '' },
+      { id: 'saif-26', isClosed: true, nextLaunchDate: '2027-11-24' },
+      { id: 'kog-26', isClosed: false }
+    ],
+    { 'kog-26': { status: 'paused' } }
+  );
+  assert.equal(merged['leap-east-26']?.status, 'ended', 'Closed event without next year date defaults to ended in Health Audit');
+  assert.equal(merged['saif-26'], undefined, 'Closed event with scheduled nextLaunchDate resumes monitoring instead of ended');
+  assert.equal(merged['kog-26']?.status, 'paused', 'Paused status in Audit is preserved');
+  assert.deepEqual(getConfigEventIdsForHealthId('leap-east-26', [{ id: 'leap-east-26' }]), ['leap-east-26']);
+
+  let savedEvents = [
+    { id: 'leap-east-26', name: 'Leap East 26', launchDate: '2026-07-01', isClosed: false, datesLocked: false }
+  ];
+  let dimState = { eventStatuses: {} };
+  const route = await loadInstrumentedModule('../app/api/admin/health-notifications/route.js', {
+    'next/server': { NextResponse: { json: (body, options) => Response.json(body, options) } },
+    '../../../../lib/eventsConfig.js': {
+      getEventsConfig: async () => ({ events: savedEvents }),
+      saveEventsConfig: async events => { savedEvents = events; return { config: { events } }; }
+    },
+    '../../../../lib/healthNotifications.mjs': { reconcileDisabledHealthChecks: async () => {} },
+    '../../../../lib/healthNotificationUtils.mjs': healthUtils,
+    '../../../../lib/requireAdminRequest.js': { isAdminRequest: async () => true },
+    '../events/route.js': {},
+    '../../../../lib/healthEmailTransport.mjs': {},
+    '../../../../lib/dimensionMonitoring.mjs': {
+      getDimensionSettings: async () => dimState,
+      saveEventActivityStatus: async ({ eventId, status }) => {
+        if (status === 'active') delete dimState.eventStatuses[eventId];
+        else dimState.eventStatuses[eventId] = { status };
+        return dimState;
+      }
+    }
+  });
+
+  const makeReq = body => ({
+    headers: new Headers({ 'x-admin-email': 'admin@example.com' }),
+    json: async () => body
+  });
+
+  // 1. Pause in Health Audit does NOT close or lock edition
+  await route.POST(makeReq({ action: 'set-event-activity-status', eventId: 'leap-east-26', status: 'paused' }));
+  assert.equal(savedEvents[0].isClosed, false);
+  assert.equal(savedEvents[0].datesLocked, false);
+
+  // 2. Close ('ended') in Health Audit automatically marks Closed & locks historical dates
+  const closeRes = await route.POST(makeReq({ action: 'set-event-activity-status', eventId: 'leap-east-26', status: 'ended' }));
+  const closePayload = await closeRes.json();
+  assert.equal(closePayload.success, true);
+  assert.equal(savedEvents[0].isClosed, true);
+  assert.equal(savedEvents[0].datesLocked, true);
+  assert.equal(closePayload.eventsConfig.events[0].isClosed, true);
+
+  // 3. Resume ('active') from ended reopens event in Events Manager
+  await route.POST(makeReq({ action: 'set-event-activity-status', eventId: 'leap-east-26', status: 'active' }));
+  assert.equal(savedEvents[0].isClosed, false);
+  assert.equal(savedEvents[0].datesLocked, false);
+});

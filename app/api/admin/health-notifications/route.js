@@ -31,8 +31,16 @@ import {
   ignoreHealthIssue,
   unignoreHealthIssue
 } from '../../../../lib/dimensionMonitoring.mjs';
-import { getEventsConfig } from '../../../../lib/eventsConfig.js';
-import { isHealthEventId } from '../../../../lib/healthEventGroups.mjs';
+import {
+  getEventsConfig,
+  saveEventsConfig
+} from '../../../../lib/eventsConfig.js';
+import {
+  isHealthEventId,
+  getHealthEventIdsForConfigId,
+  getConfigEventIdsForHealthId,
+  mergeClosedEventsIntoActivityStatuses
+} from '../../../../lib/healthEventGroups.mjs';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -58,7 +66,10 @@ export async function GET(request) {
 
     await reconcileDisabledHealthChecks();
     const state = await getHealthNotificationState();
-    const dimensionSettings = await getDimensionSettings();
+    const rawDimensionSettings = await getDimensionSettings();
+    const eventsCfg = typeof getEventsConfig === 'function' ? await getEventsConfig().catch(() => ({ events: [] })) : { events: [] };
+    const mergedEventStatuses = mergeClosedEventsIntoActivityStatuses(eventsCfg?.events || [], rawDimensionSettings?.eventStatuses || {});
+    const dimensionSettings = { ...rawDimensionSettings, eventStatuses: mergedEventStatuses };
     const persistedIssues = Object.values(state.activeIssues || {})
       .map(item => item.issue)
       .filter(Boolean);
@@ -117,16 +128,82 @@ export async function POST(request) {
       if (!isHealthEventId(config.events, body.eventId)) {
         return NextResponse.json({ success: false, error: 'Unknown event.' }, { status: 400 });
       }
-      const dimensionSettings = await saveEventActivityStatus({
+      const author = request.headers.get('x-admin-email') || 'Admin';
+      const previousDim = typeof getDimensionSettings === 'function'
+        ? await getDimensionSettings().catch(() => ({}))
+        : {};
+      const previousStatus = previousDim?.eventStatuses?.[body.eventId]?.status || 'active';
+
+      const rawUpdatedDim = await saveEventActivityStatus({
         eventId: body.eventId,
         status: body.status,
         lastDataDate: body.lastDataDate ?? null,
         eventRows: body.eventRows ?? 0,
         sourceObservations: body.sourceObservations ?? [],
-        author: request.headers.get('x-admin-email') || 'Admin'
+        author
       });
+
+      // Bidirectional sync with Events Manager: Close ('ended') locks & closes edition; Resume ('active') reopens if previously ended
+      let updatedEventsResult = null;
+      if ((body.status === 'ended' || (body.status === 'active' && previousStatus === 'ended')) && typeof saveEventsConfig === 'function') {
+        try {
+          const targetConfigIds = new Set(getConfigEventIdsForHealthId(body.eventId, config.events || []));
+          const nowIso = new Date().toISOString();
+          let eventsChanged = false;
+          const nextEvents = (config.events || []).map(ev => {
+            if (!targetConfigIds.has(ev.id)) return ev;
+            if (body.status === 'ended') {
+              if (ev.id === 'bio-cphi-main') {
+                const subStatuses = getHealthEventIdsForConfigId(ev.id).map(hid =>
+                  hid === body.eventId ? 'ended' : (rawUpdatedDim?.eventStatuses?.[hid]?.status || previousDim?.eventStatuses?.[hid]?.status)
+                );
+                if (!subStatuses.every(s => s === 'ended')) return ev;
+              }
+              if (ev.isClosed && ev.datesLocked !== false) return ev;
+              eventsChanged = true;
+              return {
+                ...ev,
+                isClosed: true,
+                datesLocked: true,
+                closedAt: ev.closedAt || nowIso
+              };
+            }
+            if (body.status === 'active' && ev.isClosed) {
+              eventsChanged = true;
+              return {
+                ...ev,
+                isClosed: false,
+                datesLocked: false,
+                closedAt: ''
+              };
+            }
+            return ev;
+          });
+          if (eventsChanged) {
+            const actionLabel = body.status === 'ended' ? 'Marked Closed (Locked Dates)' : 'Reopened from Closed';
+            updatedEventsResult = await saveEventsConfig(
+              nextEvents,
+              `${actionLabel} via Health Audit for "${body.eventId}"`,
+              author,
+              'EDIT_EVENT'
+            );
+          }
+        } catch (syncError) {
+          console.warn('[HEALTH NOTIFICATIONS] Could not sync closed state to eventsConfig:', syncError?.message || syncError);
+        }
+      }
+
+      const activeConfigEvents = updatedEventsResult?.config?.events || config.events || [];
+      const dimensionSettings = {
+        ...rawUpdatedDim,
+        eventStatuses: mergeClosedEventsIntoActivityStatuses(activeConfigEvents, rawUpdatedDim?.eventStatuses || {})
+      };
       await reconcileDisabledHealthChecks();
-      return NextResponse.json({ success: true, dimensionSettings });
+      return NextResponse.json({
+        success: true,
+        dimensionSettings,
+        ...(updatedEventsResult?.config ? { eventsConfig: updatedEventsResult.config } : {})
+      });
     }
     if (body.action === 'save-health-checks') {
       const dimensionSettings = await saveHealthCheckSettings(body);

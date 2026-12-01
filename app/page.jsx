@@ -26,7 +26,14 @@ const CustomView = dynamic(() => import('./CustomView'), { ssr: false });
 import CreativeView from './CreativeView';
 import DetailedDateFilter from './components/DetailedDateFilter';
 import HealthAlertBanner from './components/HealthAlertBanner';
-import { getWeekIndex, generateEventWeekTimeline } from '../lib/weekTimeline.mjs';
+import {
+  POST_EVENT_WEEK_LABEL,
+  UNSCHEDULED_WEEK_LABEL,
+  isPostEventWeekLabel,
+  compareWeekLabelsDesc,
+  doesWeekOverlapDateRange,
+  assignCountdownWeeksAndTimelines
+} from '../lib/weekTimeline.mjs';
 import { 
   trackActivity, 
   trackCurrencyToggle, 
@@ -64,6 +71,22 @@ const CHANNELS = [
 const GA4_GID = '1861950282';
 const META_CREATIVE_GID = '1841259885';
 const GOOGLE_PURCHASES_GID = '88343342';
+
+const DEFAULT_EVENT_LAUNCH_DATES = {
+  'GSTS': '2026-12-18',
+  'SAIF 26': '2026-11-24',
+  'KoG 26': '2026-12-01',
+  'BLACK HAT': '2026-12-01',
+  'SMLC 26': '2026-10-21',
+  'SMLC': '2026-10-21',
+  'IDWS 26': '2026-12-14',
+  'IDWS': '2026-12-14',
+  'BIO 26': '2026-12-14',
+  'BIO': '2026-12-14',
+  'CPHI 26': '2026-12-14',
+  'CPHI': '2026-12-14',
+  'LEAP EAST 26': '2026-07-01'
+};
 
 // --- HELPERS ---
 const formatShort = (num) => {
@@ -430,13 +453,13 @@ const DataTable = React.memo(({ title, data, columns, totals, onRowClick, select
       )}
       <div className="rounded-2xl border border-[#cedc28]/20 z-10 relative custom-scrollbar touch-scroll bg-[#0a2442]" style={{ overflowY: 'scroll', overflowX: 'auto', maxHeight: '550px' }}>
         <table className="w-full text-left border-collapse">
-          <thead className="sticky top-0 z-20 bg-[#0a2442] shadow-md">
+          <thead className="sticky top-0 z-40 bg-[#0a2442] shadow-md">
             <tr className="bg-[#0a2442] border-b border-[#cedc28]/20">
               {activeColumns.map((col, i) => (
                 <th 
                   key={i} 
                   className={`px-4 sm:px-6 py-3.5 sm:py-4 text-[10px] font-bold text-[#14a6d9] uppercase tracking-widest whitespace-nowrap sticky top-0 bg-[#0a2442] ${
-                    i === 0 ? 'sticky-col-first left-0 z-30' : 'z-20'
+                    i === 0 ? 'sticky-col-first left-0 z-50' : 'z-20'
                   }`}
                 >
                   {col.label}
@@ -462,7 +485,7 @@ const DataTable = React.memo(({ title, data, columns, totals, onRowClick, select
                       <td 
                         key={j} 
                         className={`px-4 sm:px-6 py-3 sm:py-4 text-[11px] whitespace-nowrap relative ${
-                          isFirst ? 'sticky-col-first left-0 z-20' : ''
+                          isFirst ? 'sticky-col-first left-0 z-10' : ''
                         } ${isSelected ? 'font-bold text-white' : 'font-medium text-[#eef7f5]'}`}
                       >
                         {isMetric && (
@@ -478,7 +501,7 @@ const DataTable = React.memo(({ title, data, columns, totals, onRowClick, select
             {data.length === 0 && <tr><td colSpan={activeColumns.length} className="px-6 py-8 text-center text-[#14a6d9] text-[11px]">No data available</td></tr>}
           </tbody>
           {totals && data.length > 0 && (
-            <tfoot className="sticky bottom-0 z-20 bg-[#071a30] shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.3)]">
+            <tfoot className="sticky bottom-0 z-30 bg-[#071a30] shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.3)]">
               <tr className="bg-[#071a30] border-t-2 border-[#cedc28]/50">
                 {activeColumns.map((col, j) => {
                   const isFirst = j === 0;
@@ -486,7 +509,7 @@ const DataTable = React.memo(({ title, data, columns, totals, onRowClick, select
                     <td 
                       key={j} 
                       className={`px-4 sm:px-6 py-3.5 sm:py-4 text-[11px] font-bold text-[#cedc28] whitespace-nowrap relative bg-[#071a30] sticky bottom-0 ${
-                        isFirst ? 'sticky-col-first left-0 z-30 !bg-[#071a30]' : 'z-20'
+                        isFirst ? 'sticky-col-first left-0 z-40 !bg-[#071a30]' : 'z-20'
                       }`}
                     >
                       <span className="relative z-10">{totals[col.key] !== undefined ? (col.format ? col.format(totals[col.key], totals) : totals[col.key]) : ''}</span>
@@ -1056,10 +1079,20 @@ export default function App() {
             phase: sanitizeDimensionValue(d.phase, 'Unknown')
           }))
           .filter(isUsableAdRow);
+        const cachedDates = hydratedAds.map(d => d.dateObj).filter(d => d instanceof Date && !isNaN(d));
+        const latestCachedDate = cachedDates.length > 0 ? new Date(Math.max(...cachedDates)) : new Date();
+        const cacheNow = new Date();
+        const cacheAnchor = latestCachedDate > cacheNow ? latestCachedDate : cacheNow;
+        const freshTimelines = assignCountdownWeeksAndTimelines(
+          hydratedAds,
+          cached.eventsConfig || [],
+          DEFAULT_EVENT_LAUNCH_DATES,
+          cacheAnchor
+        );
         setAdData(hydratedAds);
         setCreativeData(hydratedAds);
         if (cached.planned) setPlannedData(cached.planned);
-        if (cached.timelines) setEventWeekTimelines(cached.timelines);
+        setEventWeekTimelines(freshTimelines);
         if (cached.eventsConfig) setEventsConfiguration(cached.eventsConfig);
         if (cached.lastUpdated) setLastUpdated(new Date(cached.lastUpdated));
         setLoading(false);
@@ -1541,7 +1574,7 @@ export default function App() {
           { id: 'idws-26', name: 'IDWS 26', sourceName: 'IDWS 26', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1121987876', startDate: '2026-06-01', launchDate: '2026-12-14' },
           { id: 'bio-cphi-main', name: 'BIO 26 & CPHI 26', sourceName: 'BIO / CPHI', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1728688512', dateFilterMode: 'year-2026', launchDate: '2026-12-14' },
           { id: 'cphi-li', name: 'CPHI 26 (LinkedIn)', sourceName: 'CPHI 26', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '208497314', dateFilterMode: 'year-2026', launchDate: '2026-12-14' },
-          { id: 'leap-east-26', name: 'Leap East 26', sourceName: 'Leap East 26', portfolio: 'P1', business: 'B2B', enabled: true, status: 'admin_only', visibility: 'admin_only', sheetType: 'combined', gid: '1617019591', launchDate: '2026-07-01' }
+          { id: 'leap-east-26', name: 'Leap East 26', sourceName: 'Leap East 26', portfolio: 'P1', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1617019591', launchDate: '2026-07-01', isClosed: true, datesLocked: true, nextLaunchDate: '', nextEditionStartDate: '' }
         ];
       }
 
@@ -1635,73 +1668,6 @@ export default function App() {
       const combinedAds = allActualsArrays.flat();
       const parsedPlannedData = allPlannedArrays.flat();
 
-      // Dynamic Week DB Countdown Calculation
-      const eventStartDates = {
-        'GSTS': new Date(Date.UTC(2026, 11, 18)),
-        'SAIF 26': new Date(Date.UTC(2026, 10, 24)),
-        'KoG 26': new Date(Date.UTC(2026, 11, 1)),
-        'BLACK HAT': new Date(Date.UTC(2026, 11, 1)),
-        'SMLC 26': new Date(Date.UTC(2026, 9, 21)),
-        'SMLC': new Date(Date.UTC(2026, 9, 21)),
-        'IDWS 26': new Date(Date.UTC(2026, 11, 14)),
-        'IDWS': new Date(Date.UTC(2026, 11, 14)),
-        'BIO 26': new Date(Date.UTC(2026, 11, 14)),
-        'BIO': new Date(Date.UTC(2026, 11, 14)),
-        'CPHI 26': new Date(Date.UTC(2026, 11, 14)),
-        'CPHI': new Date(Date.UTC(2026, 11, 14))
-      };
-
-      activeEvents.forEach(ev => {
-        if (ev.launchDate) {
-          const parts = ev.launchDate.split('-').map(Number);
-          if (parts.length === 3) {
-            const lDate = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-            eventStartDates[ev.name] = lDate;
-            if (ev.sourceName) eventStartDates[ev.sourceName] = lDate;
-          }
-        }
-      });
-
-      const firstImps = {};
-      combinedAds.forEach(d => {
-        if (d.impressions > 0 && d.dateObj) {
-           const ev = (d.eventNameDB || '').toUpperCase();
-           const dUTC = new Date(Date.UTC(d.dateObj.getFullYear(), d.dateObj.getMonth(), d.dateObj.getDate()));
-           if (!firstImps[ev] || dUTC < firstImps[ev]) {
-              firstImps[ev] = dUTC;
-           }
-        }
-      });
-
-      combinedAds.forEach(d => {
-        if (!d.dateObj) return;
-        const ev = (d.eventNameDB || '').toUpperCase();
-        const campStart = firstImps[ev];
-        const eventEntry = Object.entries(eventStartDates).find(([k]) => ev.includes(k.toUpperCase()));
-        const eventStart = eventEntry?.[1];
-        
-        if (campStart && eventStart) {
-           const dUTC = new Date(Date.UTC(d.dateObj.getFullYear(), d.dateObj.getMonth(), d.dateObj.getDate()));
-           const rowWeekIdx = getWeekIndex(dUTC, campStart);
-           const totalWeeks = getWeekIndex(eventStart, campStart);
-           const countdown = Math.max(0, totalWeeks - rowWeekIdx);
-           const yearSuffix = (eventStart.getUTCFullYear() % 100);
-           d.weekDB = `W${countdown} '${yearSuffix}`;
-        } else if (d.weekDB && /^W\d+$/i.test(d.weekDB)) {
-           const yr = d.dateObj ? (d.dateObj.getFullYear() % 100) : 26;
-           d.weekDB = `${d.weekDB} '${yr}`;
-        }
-      });
-
-      // Build complete client week timelines (countdown W{total} to current week) for all known events
-      const timelines = {};
-      const allKnownEventNames = Array.from(new Set([
-        ...Object.keys(eventStartDates),
-        ...Object.keys(firstImps),
-        ...activeEvents.map(e => e.name),
-        ...combinedAds.map(d => d.eventNameDB).filter(Boolean)
-      ]));
-
       const allDates = combinedAds
         .map(d => d.dateObj)
         .filter(d => d instanceof Date && !isNaN(d));
@@ -1709,20 +1675,13 @@ export default function App() {
       const now = new Date();
       const currentAnchor = latestDataDate > now ? latestDataDate : now;
 
-      allKnownEventNames.forEach(evName => {
-        const evUpper = evName.toUpperCase();
-        const campStart = firstImps[evUpper] || Object.entries(firstImps).find(([k]) => evUpper.includes(k.toUpperCase()))?.[1];
-        const eventEntry = Object.entries(eventStartDates).find(([k]) => evUpper.includes(k.toUpperCase()));
-        const eventStart = eventEntry?.[1];
-
-        if (campStart && eventStart) {
-          const tl = generateEventWeekTimeline(campStart, eventStart, currentAnchor);
-          if (tl && tl.length > 0) {
-            timelines[evName] = tl;
-            timelines[evUpper] = tl;
-          }
-        }
-      });
+      // Multi-edition Week DB Countdown Calculation (locks closed editions, tags post-event rows cleanly)
+      const timelines = assignCountdownWeeksAndTimelines(
+        combinedAds,
+        activeEvents,
+        DEFAULT_EVENT_LAUNCH_DATES,
+        currentAnchor
+      );
 
       setEventWeekTimelines(timelines);
 
@@ -1829,11 +1788,11 @@ export default function App() {
     const fromAds = adData.map(d => d.weekDB);
     const fromTimelines = Object.values(eventWeekTimelines).flat().map(t => t.week);
     const weeks = Array.from(new Set([...fromAds, ...fromTimelines])).filter(w => w && w !== 'Unknown');
-    // Sort weeks numerically in countdown order (e.g. W12, W11 ... W0)
     return weeks.sort((a, b) => {
-      const numA = parseInt(a.match(/^W(\d+)/i)?.[1] || a.replace(/[^\d-]/g, '') || '0', 10);
-      const numB = parseInt(b.match(/^W(\d+)/i)?.[1] || b.replace(/[^\d-]/g, '') || '0', 10);
-      return numB - numA;
+      const aSpecial = isPostEventWeekLabel(a) || a === UNSCHEDULED_WEEK_LABEL;
+      const bSpecial = isPostEventWeekLabel(b) || b === UNSCHEDULED_WEEK_LABEL;
+      if (aSpecial !== bSpecial) return aSpecial ? 1 : -1;
+      return compareWeekLabelsDesc(a, b);
     });
   }, [adData, eventWeekTimelines]);
 
@@ -2268,6 +2227,9 @@ export default function App() {
         if (allowedWeeks && !allowedWeeks.includes('All')) {
             evData = evData.filter(d => allowedWeeks.includes(d.weekDB));
         }
+        if (currentTrendView === 'Weekly') {
+            evData = evData.filter(d => d.weekDB !== UNSCHEDULED_WEEK_LABEL);
+        }
         
         const groupKey = currentTrendView === 'Daily' ? d => d.date : d => d.weekDB;
         const grouped = d3.groups(evData, groupKey).filter(([k]) => k && k !== 'Unknown');
@@ -2318,9 +2280,7 @@ export default function App() {
 
         return results.sort((a, b) => {
           if (currentTrendView === 'Daily') return new Date(a.key) - new Date(b.key);
-          const numA = parseInt(a.key.replace(/[^\d-]/g, ''), 10) || 0;
-          const numB = parseInt(b.key.replace(/[^\d-]/g, ''), 10) || 0;
-          return numB - numA; // Sort descending so W12 is on left, W0 is on right
+          return compareWeekLabelsDesc(a.key, b.key); // Sort newest year first, W_max down to W0
         });
       };
 
@@ -2662,34 +2622,57 @@ export default function App() {
       }
 
       let baseWeeklyData = filteredAdData.filter(d => d.eventNameDB === activeEventContext);
-      
+      const activeEventCfg = eventsConfiguration?.find(e =>
+        e.name === activeEventContext ||
+        e.sourceName === activeEventContext ||
+        e.id === activeEventContext
+      );
+
       const fullTimeline = (activeEventContext && eventWeekTimelines[activeEventContext]) 
         || (activeEventContext && eventWeekTimelines[activeEventContext.toUpperCase()])
         || Object.entries(eventWeekTimelines).find(([k]) => activeEventContext && activeEventContext.toUpperCase().includes(k.toUpperCase()))?.[1]
         || [];
 
+      const timelineByWeek = new Map(fullTimeline.map(t => [t.week, t]));
       const timelineWeekStrings = fullTimeline.map(t => t.week);
 
-      const eventUniqueWeeks = timelineWeekStrings.length > 0
+      const countdownBaseData = baseWeeklyData.filter(
+        d => !d.isPostEvent && d.hasCountdownWeek !== false && !isPostEventWeekLabel(d.weekDB) && d.weekDB !== UNSCHEDULED_WEEK_LABEL
+      );
+      const basePostEventLabels = Array.from(new Set(
+        baseWeeklyData
+          .filter(d => d.isPostEvent || isPostEventWeekLabel(d.weekDB))
+          .map(d => d.weekDB)
+      )).filter(Boolean).sort(compareWeekLabelsDesc);
+
+      const baseCountdownWeeks = timelineWeekStrings.length > 0
         ? timelineWeekStrings
-        : Array.from(new Set(baseWeeklyData.map(d => d.weekDB))).filter(Boolean).sort((a, b) => {
-            const numA = parseInt(a.match(/^W(\d+)/i)?.[1] || a.replace(/[^\d-]/g, '') || '0', 10);
-            const numB = parseInt(b.match(/^W(\d+)/i)?.[1] || b.replace(/[^\d-]/g, '') || '0', 10);
-            return numB - numA;
-        });
+        : Array.from(new Set(countdownBaseData.map(d => d.weekDB)))
+            .filter(w => w && w !== 'Unknown' && !isPostEventWeekLabel(w) && w !== UNSCHEDULED_WEEK_LABEL)
+            .sort(compareWeekLabelsDesc);
+
+      const eventUniqueWeeks = [...baseCountdownWeeks, ...basePostEventLabels];
 
       let subTableAdData = baseWeeklyData;
       if (!localWeeklyViewWeeks.includes('All')) {
           subTableAdData = subTableAdData.filter(d => localWeeklyViewWeeks.includes(d.weekDB));
       }
 
+      const countdownSubTableData = subTableAdData.filter(
+        d => !d.isPostEvent && d.hasCountdownWeek !== false && !isPostEventWeekLabel(d.weekDB) && d.weekDB !== UNSCHEDULED_WEEK_LABEL
+      );
+      const postEventAdData = subTableAdData.filter(
+        d => d.isPostEvent || isPostEventWeekLabel(d.weekDB)
+      );
+
       const getWeekDateRange = (weekStr) => {
-         const tEntry = fullTimeline.find(t => t.week === weekStr);
+         const tEntry = timelineByWeek.get(weekStr);
          if (tEntry && tEntry.dateRange) return tEntry.dateRange;
 
-         const weekData = baseWeeklyData.filter(d => d.weekDB === weekStr);
-         if (weekData.length === 0) return '';
-         const dates = weekData.map(d => new Date(d.date)).filter(d => !isNaN(d));
+         const weekData = subTableAdData.filter(d => d.weekDB === weekStr);
+         const fallbackData = weekData.length > 0 ? weekData : baseWeeklyData.filter(d => d.weekDB === weekStr);
+         if (fallbackData.length === 0) return '';
+         const dates = fallbackData.map(d => new Date(d.date)).filter(d => !isNaN(d));
          if (dates.length === 0) return '';
          const minDate = new Date(Math.min(...dates));
          const maxDate = new Date(Math.max(...dates));
@@ -2711,11 +2694,26 @@ export default function App() {
          return `${monthMin} ${dayMin}, ${yearMin} - ${monthMax} ${dayMax}, ${yearMax}`;
       };
 
-      const existingMetrics = getMetricsData(subTableAdData, d => d.weekDB, 'week');
+      const existingMetrics = getMetricsData(countdownSubTableData, d => d.weekDB, 'week');
       const metricsMap = new Map(existingMetrics.map(r => [r.week, r]));
-      const targetWeeks = localWeeklyViewWeeks.includes('All') ? eventUniqueWeeks : localWeeklyViewWeeks;
 
-      const weeklyMetricsData = targetWeeks.map(weekStr => {
+      const weeklyStartBound = dateRange?.start ? (isNaN(new Date(dateRange.start + 'T00:00:00').getTime()) ? new Date(dateRange.start) : new Date(dateRange.start + 'T00:00:00')) : null;
+      const weeklyEndBound = dateRange?.end ? (isNaN(new Date(dateRange.end + 'T23:59:59.999').getTime()) ? new Date(dateRange.end) : new Date(dateRange.end + 'T23:59:59.999')) : null;
+      const baseTargetCountdownWeeks = localWeeklyViewWeeks.includes('All')
+        ? baseCountdownWeeks
+        : localWeeklyViewWeeks.filter(w => !isPostEventWeekLabel(w) && w !== UNSCHEDULED_WEEK_LABEL);
+      const targetWeeks = (weeklyStartBound || weeklyEndBound)
+        ? baseTargetCountdownWeeks.filter(weekStr =>
+            doesWeekOverlapDateRange(
+              timelineByWeek.get(weekStr),
+              countdownSubTableData.filter(d => d.weekDB === weekStr),
+              weeklyStartBound,
+              weeklyEndBound
+            )
+          )
+        : baseTargetCountdownWeeks;
+
+      const countdownWeeklyRows = targetWeeks.map(weekStr => {
         if (metricsMap.has(weekStr)) {
           const row = { ...metricsMap.get(weekStr) };
           row.dateRange = getWeekDateRange(weekStr);
@@ -2735,18 +2733,36 @@ export default function App() {
           purchases: 0
         };
       });
-      
-      weeklyMetricsData.sort((a, b) => {
-          const numA = parseInt(a.week.replace(/[^\d-]/g, '') || '0', 10);
-          const numB = parseInt(b.week.replace(/[^\d-]/g, '') || '0', 10);
-          return numB - numA;
-      });
+
+      const postEventMetricsRows = getMetricsData(postEventAdData, d => d.weekDB, 'week').map(row => ({
+        ...row,
+        dateRange: getWeekDateRange(row.week)
+      }));
+
+      const weeklyMetricsData = [...countdownWeeklyRows, ...postEventMetricsRows]
+        .sort((a, b) => compareWeekLabelsDesc(a.week, b.week));
 
       const weeklyColumns = createColumns('week', 'Week');
       weeklyColumns.splice(1, 0, { key: 'dateRange', label: 'Date Range' });
-      const weekTotals = getTotals(subTableAdData);
+      const reportedAdData = [...countdownSubTableData, ...postEventAdData];
+      const weekTotals = getTotals(reportedAdData);
       weekTotals.week = 'TOTAL';
       weekTotals.dateRange = '-';
+
+      const postEventTotals = postEventAdData.length > 0 ? getTotals(postEventAdData) : null;
+      const hasPostEventNotice = Boolean(
+        postEventTotals && (postEventTotals.spend > 0 || postEventTotals.impressions > 0 || postEventTotals.clicks > 0 || postEventTotals.purchases > 0)
+      );
+      const showLaunchForecaster = featureAllowed('launchForecaster') && (!activeEventCfg?.isClosed || Boolean(activeEventCfg?.nextLaunchDate));
+      const forecasterLaunchDate = activeEventCfg?.isClosed
+        ? (activeEventCfg.nextLaunchDate || '')
+        : (activeEventCfg?.launchDate || '');
+      const forecasterStartDate = activeEventCfg?.isClosed && activeEventCfg?.nextLaunchDate
+        ? (activeEventCfg.nextEditionStartDate || activeEventCfg.launchDate || '')
+        : (activeEventCfg?.startDate || '');
+      const forecasterCost = activeEventCfg?.isClosed && activeEventCfg?.nextLaunchDate
+        ? getTotals(countdownSubTableData.filter(d => d.editionCycle === 'next')).spend
+        : (getTotals(countdownSubTableData).spend || 0);
 
       return (
         <div className="space-y-8 w-full">
@@ -2780,14 +2796,14 @@ export default function App() {
             </div>
           </div>
           
-          {featureAllowed('launchForecaster') && (
+          {showLaunchForecaster && (
             <div id="launch-forecaster">
               <TargetPacingForecaster 
                 eventName={activeEventContext}
-                deliveredCost={weekTotals.spend || 0}
+                deliveredCost={forecasterCost}
                 plannedBudget={plannedData.filter(p => p.eventName === activeEventContext || p.event === activeEventContext || (p.sourceName && p.sourceName.toLowerCase().includes(activeEventContext.toLowerCase()))).reduce((sum, p) => sum + (Number(p.budget || p.Budget || p.spend || p.Spend || 0)), 0)}
-                launchDateStr={eventsConfiguration?.find(e => e.name === activeEventContext || e.id === activeEventContext)?.launchDate || ''}
-                startDateStr={eventsConfiguration?.find(e => e.name === activeEventContext || e.id === activeEventContext)?.startDate || ''}
+                launchDateStr={forecasterLaunchDate}
+                startDateStr={forecasterStartDate}
                 exSym={exSym}
                 exRate={exRate}
                 formatShort={formatShort}
@@ -2795,12 +2811,51 @@ export default function App() {
             </div>
           )}
 
-          {featureAllowed('granularTimeline') && (
+          {hasPostEventNotice && (
+            <div className="p-4 sm:p-5 rounded-2xl border border-amber-400/35 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-md">
+              <div className="flex items-start gap-3">
+                <Calendar className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-amber-200 flex items-center gap-2 flex-wrap">
+                    <span>{postEventAdData[0]?.weekDB || 'Post Event'} Included in Weekly Reporting</span>
+                    {activeEventCfg?.isClosed && (
+                      <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-[10px]">
+                        Edition Closed{activeEventCfg.launchDate ? ` · ${activeEventCfg.launchDate}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-amber-100/80 mt-1">
+                    {activeEventCfg?.nextLaunchDate
+                      ? `Ads delivered after the completed edition and prior to ${activeEventCfg.nextEditionStartDate || `${activeEventCfg.nextLaunchDate.slice(0, 4)}-01-01`} remain tagged as ${postEventAdData[0]?.weekDB || 'Post Event'} while next-edition weeks run from ${activeEventCfg.nextEditionStartDate || `${activeEventCfg.nextLaunchDate.slice(0, 4)}-01-01`}.`
+                      : `Next edition event date is pending. Pre-event weeks (up to ${activeEventCfg?.launchDate || 'launch date'}) remain locked, and post-event ads appear under ${postEventAdData[0]?.weekDB || 'Post Event'} in Weekly Breakdown.`}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-4 shrink-0 text-xs font-mono bg-[#041628]/70 px-3.5 py-2 rounded-xl border border-amber-400/25">
+                {userRole !== 'non-finance' && (
+                  <div>
+                    <span className="text-[9px] text-gray-400 uppercase block">Spend</span>
+                    <span className="font-bold text-[#cedc28]">{`${exSym}${d3.format(',.0f')(postEventTotals.spend)}`}</span>
+                  </div>
+                )}
+                <div>
+                  <span className="text-[9px] text-gray-400 uppercase block">Impressions</span>
+                  <span className="font-bold text-white">{d3.format(',')(postEventTotals.impressions)}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] text-gray-400 uppercase block">Conversions</span>
+                  <span className="font-bold text-[#14a6d9]">{d3.format(',')(postEventTotals.purchases)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {featureAllowed('granularTimeline') && countdownWeeklyRows.length > 0 && (
             <div id="granular-weekly-timeline">
               <GranularWeeklyPacing 
                 eventName={activeEventContext}
-                eventTimeline={eventWeekTimelines[activeEventContext] || eventWeekTimelines[activeEventContext.toUpperCase()] || []}
-                weeklyData={weeklyMetricsData}
+                eventTimeline={fullTimeline}
+                weeklyData={countdownWeeklyRows}
                 plannedData={plannedData.filter(p => p.eventName === activeEventContext || p.event === activeEventContext || (p.sourceName && p.sourceName.toLowerCase().includes(activeEventContext.toLowerCase())))}
                 selectedWeeks={localWeeklyViewWeeks}
                 onSelectWeek={(w) => setLocalWeeklyViewWeeks(w === 'All' ? ['All'] : [w])}

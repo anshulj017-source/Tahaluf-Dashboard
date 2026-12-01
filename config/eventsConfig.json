@@ -1,7 +1,7 @@
 {
   "version": "v1.0.655",
-  "lastUpdated": "2026-11-05T10:35:51.355Z",
-  "updatedBy": "Automated Test Cleanup",
+  "lastUpdated": "2026-12-01T09:35:47.794Z",
+  "updatedBy": "Admin Sync",
   "events": [
     {
       "id": "gsts-26",
@@ -248,7 +248,12 @@
       },
       "fieldAliases": {},
       "autoPublishDate": "",
-      "business": "B2B"
+      "business": "B2B",
+      "isClosed": true,
+      "datesLocked": true,
+      "closedAt": "2026-12-01T09:35:47.794Z",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     }
   ]
 }

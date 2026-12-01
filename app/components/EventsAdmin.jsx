@@ -5,15 +5,16 @@ import {
   Check, CheckCircle2, XCircle, AlertCircle, Filter, 
   Download, Upload, Search, Layers, Settings, Settings2, RefreshCw, 
   Copy, Save, FileText, ChevronRight, ChevronDown, X, ArrowUpDown,
-  Shield, Lock, Eye, EyeOff, User, Code, Sliders
+  Shield, Lock, Unlock, Eye, EyeOff, User, Code, Sliders
 } from 'lucide-react';
 import { AdminDialog, useAdminDirtyGuard } from './AdminUI';
 
-export default function EventsAdmin({ currentUserEmail = '', initialEvents = [], onEventsSaved }) {
+export default function EventsAdmin({ currentUserEmail = '', initialEvents = [], onEventsSaved, syncTick = 0 }) {
   const currentAuthor = currentUserEmail || (typeof window !== 'undefined' ? localStorage.getItem('tahaluf_cached_email') : '') || 'System Administrator';
   const hasInitial = Array.isArray(initialEvents) && initialEvents.length > 0;
   const [config, setConfig] = useState(hasInitial ? { events: initialEvents, version: 'v1.0.0' } : null);
   const [events, setEvents] = useState(hasInitial ? initialEvents : []);
+  const [auditEventStatuses, setAuditEventStatuses] = useState({});
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(!hasInitial);
   const [error, setError] = useState(null);
@@ -68,6 +69,9 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
         throw new Error(err.error || 'Failed to fetch events configuration');
       }
       const data = await res.json();
+      if (data.eventStatuses && typeof data.eventStatuses === 'object') {
+        setAuditEventStatuses(data.eventStatuses);
+      }
       applyNewEvents(data.config, data.history);
     } catch (err) {
       console.error(err);
@@ -80,6 +84,12 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
   useEffect(() => {
     fetchConfig(hasInitial);
   }, []);
+
+  useEffect(() => {
+    if (syncTick > 0) {
+      fetchConfig(true);
+    }
+  }, [syncTick]);
 
   const showNotification = (msg) => {
     setSuccessMsg(msg);
@@ -190,10 +200,15 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       gid: event.gid || '',
       plannedGid: event.plannedGid || '',
       plannedType: event.plannedType || 'standard',
-      launchDate: event.launchDate || '2026-12-01',
+      launchDate: event.launchDate || '',
       startDate: event.startDate || '',
       endDate: event.endDate || '',
       dateFilterMode: event.dateFilterMode || 'none',
+      isClosed: Boolean(event.isClosed),
+      datesLocked: event.isClosed ? (event.datesLocked !== false) : false,
+      closedAt: event.closedAt || '',
+      nextLaunchDate: event.nextLaunchDate || '',
+      nextEditionStartDate: event.nextEditionStartDate || '',
       eventType: event.eventType || 'Exhibition',
       description: event.description || '',
       channelFilters: {
@@ -230,10 +245,15 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       gid: '',
       plannedGid: '',
       plannedType: 'standard',
-      launchDate: '2026-12-01',
+      launchDate: '',
       startDate: '',
       endDate: '',
       dateFilterMode: 'none',
+      isClosed: false,
+      datesLocked: false,
+      closedAt: '',
+      nextLaunchDate: '',
+      nextEditionStartDate: '',
       eventType: 'Exhibition',
       description: '',
       channelFilters: { meta: true, google: true, linkedin: true, tiktok: true, x: true },
@@ -938,6 +958,17 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           ADMIN PREVIEW
                         </span>
                       )}
+                      {event.isClosed && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 inline-flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5 text-amber-400" />
+                          CLOSED EDITION
+                        </span>
+                      )}
+                      {auditEventStatuses?.[event.id]?.status === 'paused' && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/15 text-amber-200 border border-amber-400/35 inline-flex items-center gap-1">
+                          AUDIT: PAUSED
+                        </span>
+                      )}
                     </div>
                     <div className="text-[10px] text-gray-400 mt-0.5 flex items-center gap-2">
                       <span>Source: <code className="text-[#14a6d9]">{event.sourceName || event.name}</code></span>
@@ -1013,9 +1044,23 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                   {/* Launch Date */}
                   <td className="py-3.5 px-4 whitespace-nowrap text-gray-300">
                     <div className="flex items-center gap-1.5 text-[11px]">
-                      <Clock className="w-3 h-3 text-gray-500" />
-                      <span>{event.launchDate || '2026-12-01'}</span>
+                      {event.isClosed && event.datesLocked !== false ? (
+                        <Lock className="w-3 h-3 text-amber-400" />
+                      ) : (
+                        <Clock className="w-3 h-3 text-gray-500" />
+                      )}
+                      <span>{event.launchDate || 'TBD'}</span>
                     </div>
+                    {event.isClosed && (
+                      <div className={`text-[10px] mt-1 flex items-center gap-1 font-medium ${event.nextLaunchDate ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        <Calendar className="w-2.5 h-2.5" />
+                        <span>
+                          {event.nextLaunchDate
+                            ? `Next: ${event.nextLaunchDate}${event.nextEditionStartDate ? ` (from ${event.nextEditionStartDate})` : ''}`
+                            : 'Next Edition Date: Pending'}
+                        </span>
+                      </div>
+                    )}
                     {event.autoPublishDate && (
                       <div className="text-[10px] text-amber-400 mt-1 flex items-center gap-1 font-medium">
                         <Calendar className="w-2.5 h-2.5" />
@@ -1334,87 +1379,231 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
 
                   {/* SECTION 3: DATES & CAMPAIGN TIMELINE */}
                   <div className="pt-2 border-t border-gray-700/40">
-                    <div className="text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-purple-400"></span>
-                      <span>3. Dates & Campaign Timeline</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      {/* Launch Date for Dynamic Week Countdown */}
-                      <div>
-                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
-                          Event Launch Date (For W0 Countdown) *
-                        </label>
-                        <input
-                          type="date"
-                          required
-                          value={editingEvent.launchDate || '2026-12-01'}
-                          onChange={(e) => setEditingEvent({ ...editingEvent, launchDate: e.target.value })}
-                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
-                        />
-                        <span className="text-[9px] text-gray-500 mt-0.5 block">
-                          Determines W0 and relative week calculations (e.g. W-12).
-                        </span>
+                    <div className="text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-2.5 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-purple-400"></span>
+                        <span>3. Dates, Edition Closure &amp; Next Cycle</span>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextClosed = !editingEvent.isClosed;
+                          setEditingEvent({
+                            ...editingEvent,
+                            isClosed: nextClosed,
+                            datesLocked: nextClosed ? true : false,
+                            closedAt: nextClosed ? (editingEvent.closedAt || new Date().toISOString()) : ''
+                          });
+                        }}
+                        className={`px-3 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border transition-all flex items-center gap-1.5 cursor-pointer ${
+                          editingEvent.isClosed
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-400/50 hover:bg-amber-500/30'
+                            : 'bg-[#041628] text-gray-300 border-gray-600/60 hover:border-amber-400/50 hover:text-amber-200'
+                        }`}
+                      >
+                        {editingEvent.isClosed ? <Lock className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                        <span>{editingEvent.isClosed ? 'Edition Marked Closed (Reopen)' : 'Mark Event as Closed'}</span>
+                      </button>
+                    </div>
 
-                      {/* Date Filter Mode */}
-                      <div>
-                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
-                          Date Filter Ingestion Mode
-                        </label>
-                        <select
-                          value={editingEvent.dateFilterMode || 'none'}
-                          onChange={(e) => setEditingEvent({ ...editingEvent, dateFilterMode: e.target.value })}
-                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
+                    {editingEvent.isClosed && (
+                      <div className="mb-3.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 flex items-center justify-between gap-3 flex-wrap text-xs">
+                        <div className="flex items-center gap-2 text-amber-200">
+                          {editingEvent.datesLocked !== false ? <Lock className="w-4 h-4 text-amber-300 shrink-0" /> : <Unlock className="w-4 h-4 text-emerald-300 shrink-0" />}
+                          <span>
+                            {editingEvent.datesLocked !== false
+                              ? 'Completed edition dates are locked so historical W0 countdown weeks remain permanently intact.'
+                              : 'Completed edition dates are temporarily unlocked for editing. Re-lock once corrected.'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingEvent({ ...editingEvent, datesLocked: !(editingEvent.datesLocked !== false) })}
+                          className="px-2.5 py-1 rounded-lg bg-[#041628] border border-amber-400/40 text-[10px] font-bold uppercase text-amber-200 hover:bg-amber-400/15 transition-colors cursor-pointer shrink-0 flex items-center gap-1"
                         >
-                          <option value="none">None (All Available Data in Sheet)</option>
-                          <option value="min-date">Min-Date (From Start Date Onwards)</option>
-                          <option value="year-2026">Full Year 2026 Calendar</option>
-                          <option value="strict">Strict (Between Start Date & End Date)</option>
-                        </select>
+                          {editingEvent.datesLocked !== false ? (
+                            <>
+                              <Unlock className="w-3 h-3" />
+                              <span>Unlock Old Dates</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3" />
+                              <span>Lock Old Dates</span>
+                            </>
+                          )}
+                        </button>
                       </div>
+                    )}
 
-                      {/* Date Filter: Start Date */}
-                      <div>
-                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
-                          Date Filter: Start Date (Inclusive)
-                        </label>
-                        <input
-                          type="date"
-                          value={editingEvent.startDate || ''}
-                          onChange={(e) => setEditingEvent({ ...editingEvent, startDate: e.target.value })}
-                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
-                        />
-                      </div>
+                    {(() => {
+                      const areOldDatesLocked = Boolean(editingEvent.isClosed && editingEvent.datesLocked !== false);
+                      return (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                          {/* Launch Date for Dynamic Week Countdown */}
+                          <div>
+                            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1 flex items-center justify-between">
+                              <span>{editingEvent.isClosed ? 'Closed Edition Launch Date (Locked W0)' : 'Event Launch Date (For W0 Countdown)'}</span>
+                              {areOldDatesLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                            </label>
+                            <input
+                              type="date"
+                              disabled={areOldDatesLocked}
+                              value={editingEvent.launchDate || ''}
+                              onChange={(e) => setEditingEvent({ ...editingEvent, launchDate: e.target.value })}
+                              className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
+                                areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
+                              }`}
+                            />
+                            <span className="text-[9px] text-gray-500 mt-0.5 block">
+                              Leave blank (TBD) if launch date is unconfirmed; no countdown weeks render until set.
+                            </span>
+                          </div>
 
-                      {/* Date Filter: End Date */}
-                      <div>
-                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
-                          Date Filter: End Date (Inclusive)
-                        </label>
-                        <input
-                          type="date"
-                          value={editingEvent.endDate || ''}
-                          onChange={(e) => setEditingEvent({ ...editingEvent, endDate: e.target.value })}
-                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
-                        />
-                      </div>
+                          {/* Date Filter Mode */}
+                          <div>
+                            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
+                              Date Filter Ingestion Mode
+                            </label>
+                            <select
+                              disabled={areOldDatesLocked}
+                              value={editingEvent.dateFilterMode || 'none'}
+                              onChange={(e) => setEditingEvent({ ...editingEvent, dateFilterMode: e.target.value })}
+                              className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
+                                areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
+                              }`}
+                            >
+                              <option value="none">None (All Available Data in Sheet)</option>
+                              <option value="min-date">Min-Date (From Start Date Onwards)</option>
+                              <option value="year-2026">Full Year 2026 Calendar</option>
+                              <option value="strict">Strict (Between Start Date & End Date)</option>
+                            </select>
+                          </div>
 
-                      {/* Auto-Publish Go-Live Date */}
-                      <div className="sm:col-span-2">
-                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
-                          Auto-Publish Date (Optional)
-                        </label>
-                        <input
-                          type="date"
-                          value={editingEvent.autoPublishDate || ''}
-                          onChange={(e) => setEditingEvent({ ...editingEvent, autoPublishDate: e.target.value })}
-                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
-                        />
-                        <span className="text-[9px] text-gray-400 mt-0.5 block">
-                          Automatically promotes from Admin Testing to Public Active on this date.
-                        </span>
-                      </div>
-                    </div>
+                          {/* Date Filter: Start Date */}
+                          <div>
+                            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1 flex items-center justify-between">
+                              <span>Date Filter: Start Date (Inclusive)</span>
+                              {areOldDatesLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                            </label>
+                            <input
+                              type="date"
+                              disabled={areOldDatesLocked}
+                              value={editingEvent.startDate || ''}
+                              onChange={(e) => setEditingEvent({ ...editingEvent, startDate: e.target.value })}
+                              className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
+                                areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
+                              }`}
+                            />
+                          </div>
+
+                          {/* Date Filter: End Date */}
+                          <div>
+                            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1 flex items-center justify-between">
+                              <span>Date Filter: End Date (Inclusive)</span>
+                              {areOldDatesLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                            </label>
+                            <input
+                              type="date"
+                              disabled={areOldDatesLocked}
+                              value={editingEvent.endDate || ''}
+                              onChange={(e) => setEditingEvent({ ...editingEvent, endDate: e.target.value })}
+                              className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
+                                areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
+                              }`}
+                            />
+                          </div>
+
+                          {/* NEXT EDITION / 2027 CYCLE CONFIGURATION (Revealed when Event is Marked Closed) */}
+                          {editingEvent.isClosed && (
+                            <div className="sm:col-span-2 p-3.5 rounded-2xl bg-[#041628]/90 border border-[#14a6d9]/40 space-y-3">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-[11px] font-extrabold text-[#14a6d9] uppercase tracking-wider flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5" />
+                                  <span>Next Edition / Next Year Cycle Configuration</span>
+                                </span>
+                                <span className="text-[10px] font-semibold text-gray-400">
+                                  Preserves prior edition weeks while managing post-event ads
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div>
+                                  <label className="text-[10px] font-bold text-gray-300 uppercase tracking-widest block mb-1">
+                                    Next Year Event Date (For Next W0 Countdown)
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={editingEvent.nextLaunchDate || ''}
+                                    onChange={(e) => setEditingEvent({ ...editingEvent, nextLaunchDate: e.target.value })}
+                                    className="w-full bg-[#071a30] border border-[#14a6d9]/40 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/70"
+                                  />
+                                  <span className="text-[9px] text-gray-400 mt-1 block">
+                                    Leave blank until next year&apos;s date is confirmed. Until entered, all ads after{' '}
+                                    <code className="text-amber-300">{editingEvent.launchDate || 'launch date'}</code> stay under <strong>Post Event {editingEvent.launchDate ? editingEvent.launchDate.slice(0, 4) : ''}</strong> in weekly reporting.
+                                  </span>
+                                </div>
+
+                                <div>
+                                  <label className="text-[10px] font-bold text-gray-300 uppercase tracking-widest block mb-1">
+                                    Next Edition Weekly View Start Date (Optional)
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={editingEvent.nextEditionStartDate || ''}
+                                    onChange={(e) => setEditingEvent({ ...editingEvent, nextEditionStartDate: e.target.value })}
+                                    className="w-full bg-[#071a30] border border-[#14a6d9]/40 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/70"
+                                  />
+                                  <span className="text-[9px] text-gray-400 mt-1 block">
+                                    Optional cutoff to include post-event / early-bird campaigns in next year&apos;s Weekly View. If blank, defaults to{' '}
+                                    <code className="text-[#14a6d9]">
+                                      {editingEvent.nextLaunchDate ? `${editingEvent.nextLaunchDate.slice(0, 4)}-01-01` : 'Jan 1 of next edition'}
+                                    </code>{' '}
+                                    so earlier ads remain tagged <strong>Post Event {editingEvent.launchDate ? editingEvent.launchDate.slice(0, 4) : ''}</strong>.
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="p-2.5 rounded-xl bg-black/30 border border-white/10 text-[10px] text-gray-300 flex flex-wrap gap-2 items-center">
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                                  ≤ {editingEvent.launchDate || 'Closed Date'}: Locked Historical Weeks
+                                </span>
+                                <span>→</span>
+                                <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
+                                  {editingEvent.nextLaunchDate
+                                    ? `Before ${editingEvent.nextEditionStartDate || `${editingEvent.nextLaunchDate.slice(0, 4)}-01-01`}: Post Event ${editingEvent.launchDate ? editingEvent.launchDate.slice(0, 4) : ''}`
+                                    : `Post-Close Ads: Post Event ${editingEvent.launchDate ? editingEvent.launchDate.slice(0, 4) : ''} (Pending Next Date)`}
+                                </span>
+                                {editingEvent.nextLaunchDate && (
+                                  <>
+                                    <span>→</span>
+                                    <span className="px-2 py-0.5 rounded bg-[#14a6d9]/20 text-[#14a6d9] border border-[#14a6d9]/40 font-semibold">
+                                      {editingEvent.nextEditionStartDate || `${editingEvent.nextLaunchDate.slice(0, 4)}-01-01`} → {editingEvent.nextLaunchDate}: Next Edition Weekly View
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Auto-Publish Go-Live Date */}
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
+                              Auto-Publish Date (Optional)
+                            </label>
+                            <input
+                              type="date"
+                              value={editingEvent.autoPublishDate || ''}
+                              onChange={(e) => setEditingEvent({ ...editingEvent, autoPublishDate: e.target.value })}
+                              className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
+                            />
+                            <span className="text-[9px] text-gray-400 mt-0.5 block">
+                              Automatically promotes from Admin Testing to Public Active on this date.
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* SECTION 4: MARKETING CHANNELS (INGESTION FILTERS) */}
@@ -1738,6 +1927,15 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
               Filtering data fetch for <span className="font-bold text-white">{dateModalEvent.name}</span>
             </p>
 
+            {dateModalEvent.isClosed && dateModalEvent.datesLocked !== false && (
+              <div className="mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200 flex items-start gap-2">
+                <Lock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span>
+                  This event edition is marked <strong>Closed</strong> and its historical dates are locked. Use <strong>Edit Full Event Config</strong> below to configure Next Edition dates or unlock.
+                </span>
+              </div>
+            )}
+
             <div className="space-y-3">
               <div>
                 <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
@@ -1745,9 +1943,10 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                 </label>
                 <input
                   type="date"
+                  disabled={Boolean(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false)}
                   value={quickStartDate}
                   onChange={(e) => setQuickStartDate(e.target.value)}
-                  className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#14a6d9]"
+                  className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#14a6d9] disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -1757,41 +1956,44 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                 </label>
                 <input
                   type="date"
+                  disabled={Boolean(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false)}
                   value={quickEndDate}
                   onChange={(e) => setQuickEndDate(e.target.value)}
-                  className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#14a6d9]"
+                  className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#14a6d9] disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
               {/* Quick Presets */}
-              <div className="pt-2">
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1.5">
-                  Quick Presets:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => { setQuickStartDate(''); setQuickEndDate(''); }}
-                    className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
-                  >
-                    All Available
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setQuickStartDate('2026-06-01'); setQuickEndDate(''); }}
-                    className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
-                  >
-                    From June 1, 2026
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setQuickStartDate('2026-01-01'); setQuickEndDate('2026-12-31'); }}
-                    className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
-                  >
-                    Full 2026 Year
-                  </button>
+              {!(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false) && (
+                <div className="pt-2">
+                  <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1.5">
+                    Quick Presets:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => { setQuickStartDate(''); setQuickEndDate(''); }}
+                      className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
+                    >
+                      All Available
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setQuickStartDate('2026-06-01'); setQuickEndDate(''); }}
+                      className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
+                    >
+                      From June 1, 2026
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setQuickStartDate('2026-01-01'); setQuickEndDate('2026-12-31'); }}
+                      className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-[10px] font-bold text-gray-300"
+                    >
+                      Full 2026 Year
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div className="mt-5 pt-3 border-t border-gray-700/50 flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -1817,8 +2019,8 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                 </button>
                 <button
                   onClick={handleSaveQuickDate}
-                  disabled={saving}
-                  className="px-4 py-1.5 bg-[#14a6d9] hover:bg-[#14a6d9]/90 text-white rounded-xl text-xs font-bold uppercase shadow-lg flex items-center gap-1.5"
+                  disabled={saving || Boolean(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false)}
+                  className="px-4 py-1.5 bg-[#14a6d9] hover:bg-[#14a6d9]/90 text-white rounded-xl text-xs font-bold uppercase shadow-lg flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {saving ? 'Updating...' : 'Apply Date Range'}

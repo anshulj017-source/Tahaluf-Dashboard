@@ -18,7 +18,11 @@ import { GET as refreshSheet } from '../../sheets/route';
 import { withUsageScope } from '../../../../lib/apiUsage.mjs';
 import { summarizeDimensions, getDimensionSettings, clearResumedEventStatuses } from '../../../../lib/dimensionMonitoring.mjs';
 import { dimensionHealthForSource, applyHealthCheckSettings, eventHealthChecks } from '../../../../lib/dimensionStandards.mjs';
-import { getHealthEventSources } from '../../../../lib/healthEventGroups.mjs';
+import {
+  getHealthEventSources,
+  getHealthEventIdsForConfigId,
+  mergeClosedEventsIntoActivityStatuses
+} from '../../../../lib/healthEventGroups.mjs';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -194,9 +198,15 @@ async function getEvents(request) {
       sourceDocumentName: source.sourceDocumentName,
       sourceDocumentId: source.sourceDocumentId
     }));
+    const closedConfigIds = new Set(
+      (config?.events || [])
+        .filter(ev => ev.isClosed && !ev.nextLaunchDate)
+        .flatMap(ev => getHealthEventIdsForConfigId(ev.id))
+    );
     const resumedSettings = await clearResumedEventStatuses(rawSheetHealth
       .filter(source =>
         source.kind === 'Actuals' &&
+        !closedConfigIds.has(source.eventId) &&
         ['paused', 'ended'].includes(checkSettings.eventStatuses?.[source.eventId]?.status)
       )
       .map(source => ({
@@ -206,12 +216,15 @@ async function getEvents(request) {
         eventRows: source.eventRows
       })));
     if (resumedSettings) checkSettings = resumedSettings;
-    const sheetHealth = rawSheetHealth.map(source => applyHealthCheckSettings(source, checkSettings));
+    const effectiveEventStatuses = mergeClosedEventsIntoActivityStatuses(config?.events || [], checkSettings?.eventStatuses || {});
+    const effectiveCheckSettings = { ...(checkSettings || {}), eventStatuses: effectiveEventStatuses };
+    const sheetHealth = rawSheetHealth.map(source => applyHealthCheckSettings(source, effectiveCheckSettings));
     return NextResponse.json({
       success: true,
       config,
       history,
       sheetHealth,
+      eventStatuses: effectiveEventStatuses,
       defaults: DEFAULT_EVENTS
     }, {
       headers: {
@@ -293,15 +306,34 @@ async function updateEvents(req) {
       if (!Array.isArray(events)) {
         return NextResponse.json({ success: false, error: 'Events array is required' }, { status: 400 });
       }
+      const existingConfig = await getEventsConfig();
+      const existingById = new Map((existingConfig?.events || []).map(item => [item.id, item]));
+      const nowIso = new Date().toISOString();
+
       const sanitizedEvents = events.map(ev => {
         const name = (ev.name || '').trim();
         const id = (ev.id || '').trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
         const sourceName = (ev.sourceName || '').trim() || name;
+        const previous = existingById.get(id);
+        const isClosed = Boolean(ev.isClosed);
+        const datesLocked = isClosed ? (ev.datesLocked !== false) : false;
+
+        // Enforce date immutability while an event edition is closed and locked
+        const enforceLock = Boolean(previous?.isClosed && previous?.datesLocked !== false && isClosed && datesLocked);
+
         return {
           ...ev,
           name,
           id,
-          sourceName
+          sourceName,
+          isClosed,
+          datesLocked,
+          closedAt: isClosed ? (ev.closedAt || previous?.closedAt || nowIso) : '',
+          launchDate: enforceLock ? (previous.launchDate || '') : (ev.launchDate || ''),
+          startDate: enforceLock ? (previous.startDate || '') : (ev.startDate || ''),
+          endDate: enforceLock ? (previous.endDate || '') : (ev.endDate || ''),
+          nextLaunchDate: (ev.nextLaunchDate || '').trim(),
+          nextEditionStartDate: (ev.nextEditionStartDate || '').trim()
         };
       });
       const actionType = description.toLowerCase().includes('added') 
@@ -310,6 +342,44 @@ async function updateEvents(req) {
         ? 'DELETE_EVENT' 
         : 'EDIT_EVENT';
       const result = await saveEventsConfig(sanitizedEvents, description, author, actionType);
+
+      // Sync Closed / Reopened edition state bidirectionally with Health Audit eventStatuses
+      try {
+        const dimModule = await import('../../../../lib/dimensionMonitoring.mjs');
+        if (typeof dimModule?.saveEventActivityStatus === 'function') {
+          const currentDim = typeof dimModule.getDimensionSettings === 'function'
+            ? await dimModule.getDimensionSettings().catch(() => ({}))
+            : {};
+          for (const ev of sanitizedEvents) {
+            const prev = existingById.get(ev.id);
+            const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
+            const wasEnded = Boolean(prev?.isClosed && !prev?.nextLaunchDate);
+            if (shouldBeEnded === wasEnded) continue;
+            for (const healthId of getHealthEventIdsForConfigId(ev.id)) {
+              const existingAuditStatus = currentDim?.eventStatuses?.[healthId]?.status;
+              if (shouldBeEnded && existingAuditStatus !== 'ended') {
+                await dimModule.saveEventActivityStatus({
+                  eventId: healthId,
+                  status: 'ended',
+                  lastDataDate: ev.launchDate || null,
+                  eventRows: 0,
+                  sourceObservations: [],
+                  author
+                });
+              } else if (!shouldBeEnded && existingAuditStatus === 'ended') {
+                await dimModule.saveEventActivityStatus({
+                  eventId: healthId,
+                  status: 'active',
+                  author
+                });
+              }
+            }
+          }
+        }
+      } catch (syncError) {
+        console.warn('[EVENTS] Could not sync closed state to Health Audit:', syncError?.message || syncError);
+      }
+
       return NextResponse.json({ success: true, ...result });
     }
 
@@ -356,6 +426,13 @@ async function updateEvents(req) {
     if (action === 'update-dates') {
       const { eventId, startDate, endDate } = body;
       const current = await getEventsConfig();
+      const targetEvent = current.events.find(ev => ev.id === eventId);
+      if (targetEvent?.isClosed && targetEvent?.datesLocked !== false) {
+        return NextResponse.json({
+          success: false,
+          error: `Dates for "${targetEvent.name}" are locked because the event edition is marked Closed. Open the full Event Editor to unlock or manage Next Edition dates.`
+        }, { status: 400 });
+      }
       const updatedEvents = current.events.map(ev => 
         ev.id === eventId ? { ...ev, startDate: startDate ?? ev.startDate, endDate: endDate ?? ev.endDate } : ev
       );

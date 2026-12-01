@@ -6,6 +6,7 @@ import { GET as getEventsHealth } from '../../admin/events/route.js';
 import { GET as refreshSheet } from '../../sheets/route.js';
 import { getDimensionSettings } from '../../../../lib/dimensionMonitoring.mjs';
 import { eventHealthChecks } from '../../../../lib/dimensionStandards.mjs';
+import { mergeClosedEventsIntoActivityStatuses } from '../../../../lib/healthEventGroups.mjs';
 import { readMonitoringSettings } from '../../../../lib/apiUsage.mjs';
 
 export const dynamic = 'force-dynamic';
@@ -73,7 +74,11 @@ export async function GET(request) {
       throw new Error(healthPayload.error || 'Could not load the event health report.');
     }
 
-    const dimensionSettings = await getDimensionSettings();
+    const rawDimensionSettings = await getDimensionSettings();
+    const dimensionSettings = {
+      ...rawDimensionSettings,
+      eventStatuses: mergeClosedEventsIntoActivityStatuses(config.events, rawDimensionSettings?.eventStatuses)
+    };
     const issues = getHealthIssues(healthPayload.sheetHealth || [], dimensionSettings);
     const digest = await sendDailyHealthDigest(issues);
     return NextResponse.json({

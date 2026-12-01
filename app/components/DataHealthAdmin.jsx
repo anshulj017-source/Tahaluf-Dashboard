@@ -127,7 +127,9 @@ export default function DataHealthAdmin({
   currentUserEmail = null,
   userRole = null,
   onIssueCountChange = () => {},
-  onDashboardAlertsEnabledChange = () => {}
+  onDashboardAlertsEnabledChange = () => {},
+  syncTick = 0,
+  onEventsSynced = () => {}
 }) {
   const authContextRef = useRef({ currentUserEmail, userRole });
   authContextRef.current = { currentUserEmail, userRole };
@@ -256,6 +258,9 @@ export default function DataHealthAdmin({
       }
       const nextHealth = result.sheetHealth || [];
       setSheetHealth(nextHealth);
+      if (result.eventStatuses && typeof result.eventStatuses === 'object') {
+        setDimensionSettings(previous => ({ ...previous, eventStatuses: result.eventStatuses }));
+      }
       setLastCheckedAt(new Date().toISOString());
       setHealthLoadError(null);
     } catch (loadError) {
@@ -290,7 +295,7 @@ export default function DataHealthAdmin({
       reloadHistory();
     }, 60_000);
     return () => window.clearInterval(intervalId);
-  }, [active, reloadHealth, reloadHistory, lowQuotaMode]);
+  }, [active, reloadHealth, reloadHistory, lowQuotaMode, syncTick]);
 
   useEffect(() => {
     if (!active || settingsLoaded.current) return;
@@ -1181,13 +1186,18 @@ export default function DataHealthAdmin({
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || 'Could not update event activity status.');
       setDimensionSettings(result.dimensionSettings);
+      if (result.eventsConfig) {
+        onEventsSynced(result.eventsConfig);
+      }
       await Promise.all([reloadHealth(true), reloadHistory()]);
       setEventCheckNotice({
         eventId: event.eventId,
         error: false,
         text: status === 'active'
-          ? 'Event alerts resumed.'
-          : `Event alerts ignored while marked ${status}. New event data will resume checks automatically.`
+          ? 'Event alerts resumed (and edition reopened if previously closed).'
+          : status === 'ended'
+            ? 'Event marked Closed & dates locked across Health Audit and Events Manager.'
+            : 'Event alerts paused in Health Audit. New event data will resume checks automatically.'
       });
     } catch (statusError) {
       console.error(statusError);
@@ -1763,7 +1773,7 @@ export default function DataHealthAdmin({
                     })}
                   </div>
                   {eventActivityControlsAllowed && <div className="mt-3 rounded-lg border border-amber-400/20 bg-amber-500/5 p-3">
-                    <p className="mb-2 text-[10px] text-slate-300">Pause or end suppresses all health issues for this event. Checks resume automatically when newer event rows arrive.</p>
+                    <p className="mb-2 text-[10px] text-slate-300">Pause or end suppresses health issues for this event. Marking an event completed/closed also closes the edition and locks historical dates in Events Manager (linked status).</p>
                     <div className="flex flex-wrap gap-4">
                       <label className="flex items-center gap-2 text-xs text-slate-200">
                         <input type="checkbox" aria-label={`${event.eventName}: Event paused`} checked={eventActivityStatus === 'paused'} disabled={dimensionBusy} onChange={change => setEventActivityStatus(event, change.target.checked ? 'paused' : 'active')} className="accent-[#cedc28]" />

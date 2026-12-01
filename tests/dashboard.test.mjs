@@ -38,10 +38,15 @@ import {
   formatTestEmail
 } from '../lib/healthEmailTemplates.mjs';
 import {
+  formatPostEventLabel,
+  isPostEventWeekLabel,
   getWeekIndex,
   getWeekDates,
   formatWeekDateRange,
-  generateEventWeekTimeline
+  generateEventWeekTimeline,
+  compareWeekLabelsDesc,
+  doesWeekOverlapDateRange,
+  assignCountdownWeeksAndTimelines
 } from '../lib/weekTimeline.mjs';
 import {
   analyzeConnectedApis,
@@ -1501,6 +1506,89 @@ function testAdDataFilterSafety() {
   assert(isAggregatedRowNonZero({ spend: 425, impressions: 26, clicks: 0, purchases: 0 }) === true, 'Keeps aggregated rows with active spend');
 }
 
+function testPostEventAndNextEditionWeeks() {
+  console.log('\n--- 13. Testing Closed Edition Lock, Post-Event Tagging & 2027 Start Cutoff ---');
+
+  // Case A: Closed 2026 event with NO nextLaunchDate set yet
+  const leapRowsBeforeNextDate = [
+    { eventNameDB: 'LEAP EAST 26', date: '2025-11-27', dateObj: new Date('2025-11-27'), impressions: 100, cost: 50 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-07-01', dateObj: new Date('2026-07-01'), impressions: 200, cost: 80 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-08-15', dateObj: new Date('2026-08-15'), impressions: 40, cost: 25 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-11-30', dateObj: new Date('2026-11-30'), impressions: 26, cost: 425 }
+  ];
+  const closedNoNextCfg = [{
+    id: 'leap-east-26',
+    name: 'Leap East 26',
+    sourceName: 'LEAP EAST 26',
+    launchDate: '2026-07-01',
+    isClosed: true,
+    datesLocked: true,
+    nextLaunchDate: '',
+    nextEditionStartDate: ''
+  }];
+
+  const tlBefore = assignCountdownWeeksAndTimelines(
+    leapRowsBeforeNextDate,
+    closedNoNextCfg,
+    {},
+    new Date('2026-12-01')
+  );
+
+  const expectedPost2026 = formatPostEventLabel(2026);
+  assert(expectedPost2026 === 'Post Event 2026' && isPostEventWeekLabel(expectedPost2026), 'Formats and detects Post Event 2026 label');
+  assert(leapRowsBeforeNextDate[0].weekDB === "W31 '26", `Pre-event start week keeps W31 '26 (got: ${leapRowsBeforeNextDate[0].weekDB})`);
+  assert(leapRowsBeforeNextDate[1].weekDB === "W0 '26" && leapRowsBeforeNextDate[1].isPostEvent === false, 'Event day stays W0 \'26');
+  assert(leapRowsBeforeNextDate[2].weekDB === expectedPost2026 && leapRowsBeforeNextDate[2].isPostEvent === true, 'True post-event Aug row tagged Post Event 2026 instead of W0');
+  assert(leapRowsBeforeNextDate[3].weekDB === expectedPost2026 && leapRowsBeforeNextDate[3].hasCountdownWeek === false, 'Nov 2026 post-event ad tagged Post Event 2026 while 2027 date is pending');
+  assert(tlBefore['LEAP EAST 26'].every(t => t.week.endsWith("'26")), 'Only 2026 countdown timeline exists when nextLaunchDate is empty');
+
+  // Verify Last 7 days overlaps ZERO 2026 countdown weeks (preventing 32 empty $0 rows)
+  const last7Start = new Date('2026-11-25T00:00:00');
+  const last7End = new Date('2026-12-01T23:59:59.999');
+  const overlappingWeeks = tlBefore['LEAP EAST 26'].filter(t => doesWeekOverlapDateRange(t, [], last7Start, last7End));
+  assert(overlappingWeeks.length === 0, 'Completed 2026 countdown weeks do not appear under Last 7 days (Nov 25 - Dec 1, 2026)');
+
+  // Case B: Next year date (2027-07-01) IS entered WITHOUT custom nextEditionStartDate -> defaults to 2027-01-01 (prior 2026 post-event stays Post Event 2026)
+  const rowsDefaultNextStart = [
+    { eventNameDB: 'LEAP EAST 26', date: '2025-11-27', dateObj: new Date('2025-11-27'), impressions: 100, cost: 50 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-07-01', dateObj: new Date('2026-07-01'), impressions: 200, cost: 80 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-11-30', dateObj: new Date('2026-11-30'), impressions: 26, cost: 425 },
+    { eventNameDB: 'LEAP EAST 26', date: '2027-01-10', dateObj: new Date('2027-01-10'), impressions: 500, cost: 1000 }
+  ];
+  assignCountdownWeeksAndTimelines(
+    rowsDefaultNextStart,
+    [{ ...closedNoNextCfg[0], nextLaunchDate: '2027-07-01', nextEditionStartDate: '' }],
+    {},
+    new Date('2027-01-15')
+  );
+  assert(rowsDefaultNextStart[0].weekDB === "W31 '26", 'Old 2026 start date remains locked as W31 \'26 after 2027 date added');
+  assert(rowsDefaultNextStart[1].weekDB === "W0 '26", 'Old 2026 launch week remains locked as W0 \'26');
+  assert(rowsDefaultNextStart[2].weekDB === expectedPost2026, '2026 post-event row stays Post Event 2026 when nextEditionStartDate is left blank (default Jan 1, 2027 cutoff)');
+  assert(rowsDefaultNextStart[3].weekDB.endsWith("'27") && rowsDefaultNextStart[3].hasCountdownWeek === true, `2027 ad automatically maps to '27 countdown week (got: ${rowsDefaultNextStart[3].weekDB})`);
+
+  // Case C: Admin explicitly picks 2027 Weekly Start Date = 2026-11-27 to include early 2027 campaigns in 2027 Weekly View
+  const rowsCustomNextStart = [
+    { eventNameDB: 'LEAP EAST 26', date: '2025-11-27', dateObj: new Date('2025-11-27'), impressions: 100, cost: 50 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-07-01', dateObj: new Date('2026-07-01'), impressions: 200, cost: 80 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-08-15', dateObj: new Date('2026-08-15'), impressions: 40, cost: 25 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-11-27', dateObj: new Date('2026-11-27'), impressions: 2, cost: 102.8 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-12-01', dateObj: new Date('2026-12-01'), impressions: 6, cost: 21.43 }
+  ];
+  const tlCustom = assignCountdownWeeksAndTimelines(
+    rowsCustomNextStart,
+    [{ ...closedNoNextCfg[0], nextLaunchDate: '2027-07-01', nextEditionStartDate: '2026-11-27' }],
+    {},
+    new Date('2026-12-01')
+  );
+  assert(rowsCustomNextStart[0].weekDB === "W31 '26" && rowsCustomNextStart[1].weekDB === "W0 '26", 'Closed 2026 rows stay W31..W0 \'26');
+  assert(rowsCustomNextStart[2].weekDB === expectedPost2026, 'Aug 2026 true post-event gap before 2026-11-27 remains permanently Post Event 2026');
+  assert(rowsCustomNextStart[3].weekDB === "W31 '27" && rowsCustomNextStart[3].editionCycle === 'next', `Nov 27, 2026 campaign starts W31 '27 (got: ${rowsCustomNextStart[3].weekDB})`);
+  assert(rowsCustomNextStart[4].weekDB === "W30 '27" && rowsCustomNextStart[4].editionCycle === 'next', `Dec 1, 2026 campaign falls in W30 '27 (got: ${rowsCustomNextStart[4].weekDB})`);
+  const sortedBothYears = ["Post Event 2026", "W0 '26", "W30 '27", "W31 '26", "W31 '27"].sort(compareWeekLabelsDesc);
+  assert(sortedBothYears[0] === "W31 '27" && sortedBothYears[2] === "W31 '26" && sortedBothYears[4] === "Post Event 2026", 'compareWeekLabelsDesc places 2027 countdown weeks before 2026 weeks and Post Event 2026 after');
+  assert(tlCustom['LEAP EAST 26'][0].week === "W31 '27", 'Combined timeline surfaces newest edition week first');
+}
+
 // -------------------------------------------------------------
 // MAIN TEST RUNNER
 // -------------------------------------------------------------
@@ -1526,6 +1614,7 @@ async function runAllTests() {
   await testApiQuotasLogic();
   testFeatureControlsLogic();
   testAdDataFilterSafety();
+  testPostEventAndNextEditionWeeks();
 
   // Check if local dev server is running before attempting API integration tests
   try {

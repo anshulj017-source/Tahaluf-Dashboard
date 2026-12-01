@@ -5,7 +5,7 @@ import { getDimensionSettings } from '../../../lib/dimensionMonitoring.mjs';
 import { getHealthNotificationState } from '../../../lib/healthNotifications.mjs';
 import { isHealthCheckEnabled, isIssueIgnored } from '../../../lib/dimensionStandards.mjs';
 import { getEventsConfig } from '../../../lib/eventsConfig.js';
-import { getHealthEventDefinitions } from '../../../lib/healthEventGroups.mjs';
+import { getHealthEventDefinitions, mergeClosedEventsIntoActivityStatuses } from '../../../lib/healthEventGroups.mjs';
 
 export const dynamic = 'force-dynamic';
 
@@ -60,7 +60,7 @@ export async function GET() {
       });
     }
 
-    const [state, dimensionSettings] = await Promise.all([
+    const [state, rawDimensionSettings] = await Promise.all([
       getHealthNotificationState().catch(() => ({ settings: { dashboardEnabled: true } })),
       getDimensionSettings().catch(() => ({}))
     ]);
@@ -68,11 +68,12 @@ export async function GET() {
     // If dashboard alerts are disabled in health settings, return clean empty list
     if (state?.settings?.dashboardEnabled === false) {
       const config = await getEventsConfig();
+      const mergedStatuses = mergeClosedEventsIntoActivityStatuses(config.events, rawDimensionSettings?.eventStatuses);
       return NextResponse.json({
         success: true,
         count: 0,
         issues: [],
-        eventStatuses: getVisibleEventActivityStatuses(getHealthEventDefinitions(config.events), dimensionSettings?.eventStatuses)
+        eventStatuses: getVisibleEventActivityStatuses(getHealthEventDefinitions(config.events), mergedStatuses)
       }, {
         headers: {
           'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=300',
@@ -91,6 +92,12 @@ export async function GET() {
         error: healthPayload.error || 'Failed to inspect event health.'
       }, { status: 500 });
     }
+
+    const mergedStatuses = mergeClosedEventsIntoActivityStatuses(
+      healthPayload.config?.events || [],
+      rawDimensionSettings?.eventStatuses
+    );
+    const dimensionSettings = { ...rawDimensionSettings, eventStatuses: mergedStatuses };
 
     const rawIssues = getHealthIssues(healthPayload.sheetHealth || [], dimensionSettings);
     const retainedIssues = Object.values(state?.activeIssues || {})
