@@ -1587,6 +1587,19 @@ function testPostEventAndNextEditionWeeks() {
   const sortedBothYears = ["Post Event 2026", "W0 '26", "W30 '27", "W31 '26", "W31 '27"].sort(compareWeekLabelsDesc);
   assert(sortedBothYears[0] === "W31 '27" && sortedBothYears[2] === "W31 '26" && sortedBothYears[4] === "Post Event 2026", 'compareWeekLabelsDesc places 2027 countdown weeks before 2026 weeks and Post Event 2026 after');
   assert(tlCustom['LEAP EAST 26'][0].week === "W31 '27", 'Combined timeline surfaces newest edition week first');
+
+  // Case D: Active event whose delivery paused before currentAnchor (e.g. BIO 26 stopped Nov 12 while today is Dec 1)
+  const bioRowsStoppedEarly = [
+    { eventNameDB: 'BIO 26', date: '2026-10-15', dateObj: new Date('2026-10-15'), impressions: 1000, cost: 250 },
+    { eventNameDB: 'BIO 26', date: '2026-11-12', dateObj: new Date('2026-11-12'), impressions: 500, cost: 125 }
+  ];
+  const bioTl = assignCountdownWeeksAndTimelines(
+    bioRowsStoppedEarly,
+    [{ id: 'bio-cphi-main', name: 'BIO 26', sourceName: 'BIO 26', launchDate: '2026-12-14' }],
+    {},
+    new Date('2026-12-01')
+  );
+  assert(!bioTl['BIO 26'].some(t => t.week === "W3 '26" || t.week === "W2 '26"), 'Does not invent trailing zero-activity weeks (W3/W2) after BIO 26 stopped delivering on Nov 12');
 }
 
 // -------------------------------------------------------------

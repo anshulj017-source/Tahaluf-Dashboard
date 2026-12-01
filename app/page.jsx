@@ -2246,7 +2246,7 @@ export default function App() {
           return { key, spend, impressions, clicks, purchases, ctr, cpm, cpc, cpa, cvr };
         });
 
-        if (currentTrendView === 'Weekly') {
+        if (currentTrendView === 'Weekly' && results.length > 0 && !dateRange?.start && !dateRange?.end) {
           const evContext = selectedEvent || (keyField === 'eventNameDB' ? selection : null);
           const evUpper = (evContext || '').toUpperCase();
           const tl = (evContext && eventWeekTimelines[evContext])
@@ -2713,26 +2713,13 @@ export default function App() {
           )
         : baseTargetCountdownWeeks;
 
-      const countdownWeeklyRows = targetWeeks.map(weekStr => {
-        if (metricsMap.has(weekStr)) {
+      const countdownWeeklyRows = targetWeeks
+        .filter(weekStr => metricsMap.has(weekStr))
+        .map(weekStr => {
           const row = { ...metricsMap.get(weekStr) };
           row.dateRange = getWeekDateRange(weekStr);
           return row;
-        }
-        return {
-          week: weekStr,
-          dateRange: getWeekDateRange(weekStr),
-          spend: 0,
-          impressions: 0,
-          clicks: 0,
-          ctr: 0,
-          cpm: 0,
-          cpc: 0,
-          cpa: 0,
-          cvr: 0,
-          purchases: 0
-        };
-      });
+        });
 
       const postEventMetricsRows = getMetricsData(postEventAdData, d => d.weekDB, 'week').map(row => ({
         ...row,
