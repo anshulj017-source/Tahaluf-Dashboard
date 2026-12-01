@@ -36,6 +36,12 @@ import {
   trackExport 
 } from '../lib/analyticsTracker.js';
 import { getClientDashboardCache, setClientDashboardCache } from '../lib/clientCache.js';
+import {
+  sanitizeDimensionValue,
+  isUsableAdRow,
+  matchesDateBounds,
+  isAggregatedRowNonZero
+} from '../lib/adDataFilters.mjs';
 import { DASHBOARD_FEATURES, DEFAULT_FEATURE_CONFIG, isFeatureEnabled } from '../lib/dashboardFeatures.mjs';
 import { isRootSuperAdmin } from '../lib/authConstants.mjs';
 import { DashboardFeatureContext, ExportButton } from './components/DashboardFeatureContext';
@@ -1043,10 +1049,13 @@ export default function App() {
     getClientDashboardCache().then(cached => {
       if (!mounted || !cached) return;
       if (cached.ads && Array.isArray(cached.ads) && cached.ads.length > 0) {
-        const hydratedAds = cached.ads.map(d => ({
-          ...d,
-          dateObj: d.date ? new Date(d.date) : null
-        }));
+        const hydratedAds = cached.ads
+          .map(d => ({
+            ...d,
+            dateObj: d.date ? new Date(d.date) : null,
+            phase: sanitizeDimensionValue(d.phase, 'Unknown')
+          }))
+          .filter(isUsableAdRow);
         setAdData(hydratedAds);
         setCreativeData(hydratedAds);
         if (cached.planned) setPlannedData(cached.planned);
@@ -1401,12 +1410,14 @@ export default function App() {
     return {
       date: rowDate,
       dateObj: rowDate ? new Date(rowDate) : null,
-      campaignName: row['Campaign name'] || row['Campaign DB'] || 'Unknown',
-      phase: row['Funnel Stage DB'] || row['Activity'] || row['Campaign Type'] || 'Unknown',
+      campaignName: sanitizeDimensionValue(row['Campaign name'] || row['Campaign DB'], 'Unknown'),
+      phase: sanitizeDimensionValue(row['Funnel Stage DB'], '') !== ''
+        ? sanitizeDimensionValue(row['Funnel Stage DB'], 'Unknown')
+        : sanitizeDimensionValue(row['Activity'] || row['Campaign Type'], 'Unknown'),
       buyingType: 'Unknown',
       country: normalizeMarket(marketName),
       language: 'Unknown',
-      channel: channel,
+      channel: sanitizeDimensionValue(channel, 'Unknown'),
       adName: creativeName,
       creativeName: creativeName,
       adImageUrl: previewLink,
@@ -1420,9 +1431,9 @@ export default function App() {
       videoCompletions: 0,
       purchases: parseMetric(row['Conversions'] || 0),
       isAuxiliaryData: false,
-      eventNameDB: eventNameDB || 'Unknown',
-      eventTypeDB: eventTypeDB || 'Unknown',
-      weekDB: (row['Week DB'] || '').trim() || 'Unknown',
+      eventNameDB: sanitizeDimensionValue(eventNameDB, 'Unknown'),
+      eventTypeDB: sanitizeDimensionValue(eventTypeDB, 'Unknown'),
+      weekDB: sanitizeDimensionValue(row['Week DB'], 'Unknown'),
       portfolio: portfolio,
       business: business
     };
@@ -1581,9 +1592,11 @@ export default function App() {
             rows = rows.filter(r => r.Date && r.Date <= ev.endDate);
           }
           if (ev.dateFilterMode === 'year-2026') {
-            rows = rows.filter(r => !r.Date || r.Date.startsWith('2026'));
+            rows = rows.filter(r => r.Date && r.Date.startsWith('2026'));
           }
-          return rows.map(r => parseRow(r, ev.sourceName || ev.name, ev.portfolio, ev.fieldAliases, ev.business));
+          return rows
+            .map(r => parseRow(r, ev.sourceName || ev.name, ev.portfolio, ev.fieldAliases, ev.business))
+            .filter(isUsableAdRow);
         });
       });
 
@@ -1866,8 +1879,7 @@ export default function App() {
       if (hasBusinessFilter && !businessSet.has(d.business)) return false;
       if (hasEventTypeFilter && !eventTypeSet.has(d.eventTypeDB)) return false;
       if (hasWeekFilter && !weekSet.has(d.weekDB)) return false;
-      if (startBound && d.dateObj && d.dateObj < startBound) return false;
-      if (endBound && d.dateObj && d.dateObj > endBound) return false;
+      if (!matchesDateBounds(d.dateObj, startBound, endBound)) return false;
       return true;
     });
   }, [adData, filterCampaigns, filterMarkets, filterChannels, filterPhases, filterEvents, filterPortfolios, filterBusinesses, filterEventTypes, filterWeeks, dateRange]);
@@ -1890,14 +1902,9 @@ export default function App() {
       if (!filterMarkets.includes('All') && !filterMarkets.includes(d.country)) return false;
       if (!filterPaidOrganic.includes('All') && !filterPaidOrganic.includes(d.paidOrganic)) return false;
       if (!filterGa4Properties.includes('All') && !filterGa4Properties.includes(d.ga4Property)) return false;
-      if (dateRange.start && d.dateObj) {
-        const startBound = new Date(dateRange.start + 'T00:00:00');
-        if (d.dateObj < (isNaN(startBound.getTime()) ? new Date(dateRange.start) : startBound)) return false;
-      }
-      if (dateRange.end && d.dateObj) {
-        const endBound = new Date(dateRange.end + 'T23:59:59.999');
-        if (d.dateObj > (isNaN(endBound.getTime()) ? new Date(dateRange.end) : endBound)) return false;
-      }
+      const gaStartBound = dateRange.start ? (isNaN(new Date(dateRange.start + 'T00:00:00').getTime()) ? new Date(dateRange.start) : new Date(dateRange.start + 'T00:00:00')) : null;
+      const gaEndBound = dateRange.end ? (isNaN(new Date(dateRange.end + 'T23:59:59.999').getTime()) ? new Date(dateRange.end) : new Date(dateRange.end + 'T23:59:59.999')) : null;
+      if (!matchesDateBounds(d.dateObj, gaStartBound, gaEndBound)) return false;
       return true;
     });
   }, [gaData, filterCampaigns, filterMarkets, filterPaidOrganic, filterGa4Properties, dateRange]);
@@ -2222,7 +2229,7 @@ export default function App() {
              }
           }
         return row;
-      }).sort((a, b) => b.spend - a.spend);
+      }).filter(isAggregatedRowNonZero).sort((a, b) => b.spend - a.spend);
 
       const getTotals = (data) => {
         const spend = d3.sum(data, d => d.cost) * exRate;

@@ -65,6 +65,13 @@ import {
   isFeatureEnabled,
   validateFeatureModes
 } from '../lib/dashboardFeatures.mjs';
+import {
+  isSpreadsheetFormulaArtifact,
+  sanitizeDimensionValue,
+  isUsableAdRow,
+  matchesDateBounds,
+  isAggregatedRowNonZero
+} from '../lib/adDataFilters.mjs';
 const { 
   formatYMD, 
   calculatePresetRange, 
@@ -1442,6 +1449,58 @@ function testFeatureControlsLogic() {
   assert(featureIds.includes('adminFeatures'), 'Includes adminFeatures (Feature Controls)');
 }
 
+function testAdDataFilterSafety() {
+  console.log('\n--- 12. Testing Blank Formula Row & Bounded Date Safety ---');
+
+  assert(isSpreadsheetFormulaArtifact('FALSE') === true, 'Detects FALSE spreadsheet formula artifact');
+  assert(isSpreadsheetFormulaArtifact(' #N/A ') === true, 'Detects #N/A spreadsheet formula artifact');
+  assert(sanitizeDimensionValue('FALSE', 'Unknown') === 'Unknown', 'Sanitizes FALSE funnel stage to Unknown');
+  assert(sanitizeDimensionValue('Awareness', 'Unknown') === 'Awareness', 'Preserves valid dimension value');
+
+  const blankSmlcFormulaRow = {
+    date: '',
+    dateObj: null,
+    cost: 0,
+    impressions: 0,
+    clicks: 0,
+    purchases: 0,
+    eventNameDB: 'SMLC 26',
+    phase: 'Unknown'
+  };
+  const validDatedZeroRow = {
+    date: '2026-11-30',
+    dateObj: new Date('2026-11-30'),
+    cost: 0,
+    impressions: 0,
+    clicks: 0,
+    purchases: 0
+  };
+  const validActivityRow = {
+    date: '2026-11-30',
+    dateObj: new Date('2026-11-30'),
+    cost: 425,
+    impressions: 26,
+    clicks: 0,
+    purchases: 0
+  };
+
+  assert(isUsableAdRow(blankSmlcFormulaRow) === false, 'Rejects dateless zero-activity trailing sheet rows (SMLC 730-row pattern)');
+  assert(isUsableAdRow(validDatedZeroRow) === true, 'Retains dated rows during ingestion');
+  assert(isUsableAdRow(validActivityRow) === true, 'Retains active dated rows during ingestion');
+
+  const startBound = new Date('2026-11-25T00:00:00');
+  const endBound = new Date('2026-12-01T23:59:59.999');
+  assert(matchesDateBounds(null, startBound, endBound) === false, 'Excludes dateless rows when date bounds (e.g. Last 7 days) are active');
+  assert(matchesDateBounds(new Date('invalid'), startBound, endBound) === false, 'Excludes invalid Date objects when date bounds are active');
+  assert(matchesDateBounds(null, null, null) === true, 'Allows all rows when no date bounds are active');
+  assert(matchesDateBounds(new Date('2026-11-30T12:00:00'), startBound, endBound) === true, 'Includes rows strictly inside date bounds');
+  assert(matchesDateBounds(new Date('2026-11-16T12:00:00'), startBound, endBound) === false, 'Excludes SMLC historical Nov 16 rows outside Last 7 days bounds');
+
+  assert(isAggregatedRowNonZero({ spend: 0, impressions: 0, clicks: 0, purchases: 0 }) === false, 'Filters out all-zero aggregated event/stage/channel rows');
+  assert(isAggregatedRowNonZero({ spend: 0, impressions: 150, clicks: 0, purchases: 0 }) === true, 'Keeps aggregated rows with bonus/non-zero impressions');
+  assert(isAggregatedRowNonZero({ spend: 425, impressions: 26, clicks: 0, purchases: 0 }) === true, 'Keeps aggregated rows with active spend');
+}
+
 // -------------------------------------------------------------
 // MAIN TEST RUNNER
 // -------------------------------------------------------------
@@ -1466,6 +1525,7 @@ async function runAllTests() {
   await testAnalyticsLogic();
   await testApiQuotasLogic();
   testFeatureControlsLogic();
+  testAdDataFilterSafety();
 
   // Check if local dev server is running before attempting API integration tests
   try {
