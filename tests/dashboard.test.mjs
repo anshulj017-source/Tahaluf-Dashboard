@@ -88,7 +88,9 @@ import {
   sanitizeDimensionValue,
   isUsableAdRow,
   matchesDateBounds,
-  isAggregatedRowNonZero
+  isAggregatedRowNonZero,
+  matchesChannelFilters,
+  resolveScopedEventContext
 } from '../lib/adDataFilters.mjs';
 const { 
   formatYMD, 
@@ -1773,6 +1775,55 @@ function testEditionOverlapAndTransitionRules() {
   const pageSrc = fs.readFileSync('app/page.jsx', 'utf-8');
   assert(pageSrc.includes('clearClientDashboardCache') && pageSrc.includes('getEventsConfigSignature'), 'app/page.jsx invalidates stale IndexedDB cache and refreshes when events config changes');
   assert(pageSrc.includes('!lowQuotaMode && healthAlertCount > 0'), 'app/page.jsx suppresses header health alert badges while CPU Saver lowQuotaMode is active');
+  assert(pageSrc.includes('getRawDateYmd') && pageSrc.includes('ev.fieldAliases?.date'), 'app/page.jsx respects custom date column aliases during startDate/endDate slicing');
+
+  const staleYearFilter = reconcileAndValidateEvents([
+    { id: 'cphi-27', name: 'CPHI 27', gid: '208497314', enabled: true, status: 'active', dateFilterMode: 'year-2026', startDate: '2027-01-01', launchDate: '2027-12-14' }
+  ]);
+  assert(!staleYearFilter.valid, 'Blocks year-2026 filter mode on 2027+ editions so rows are never silently dropped');
+  const eventsAdminUiSrc = fs.readFileSync('app/components/EventsAdmin.jsx', 'utf-8');
+  assert(
+    eventsAdminUiSrc.includes('Quick Guide: How to Launch a Next-Year Edition') && eventsAdminUiSrc.includes('Next-Edition Tip:'),
+    'app/components/EventsAdmin.jsx displays inline self-service instructions for next-year editions'
+  );
+
+  // 3 consecutive editions on the same shared GID must preserve earlier handoff bounds without clobbering 1st -> 2nd boundary
+  const threeEditions = reconcileAndValidateEvents([
+    { id: 'leap-east-25', name: 'Leap East 25', gid: '1617019591', enabled: true, status: 'active', startDate: '2025-01-01', endDate: '2025-11-26', launchDate: '2025-07-01', isClosed: true },
+    { id: 'leap-east-26', name: 'Leap East 26', gid: '1617019591', enabled: true, status: 'active', startDate: '2025-11-27', endDate: '2026-11-26', launchDate: '2026-07-01', isClosed: true },
+    { id: 'leap-east-27', name: 'Leap East 27', gid: '1617019591', enabled: true, status: 'active', startDate: '2026-11-27', endDate: '', launchDate: '2027-07-01', dateFilterMode: 'min-date' }
+  ]);
+  assert(threeEditions.valid, 'Three sequential editions on the same shared GID validate cleanly');
+  const firstEdition = threeEditions.events.find(e => e.id === 'leap-east-25');
+  assert(firstEdition?.endDate === '2025-11-26', 'Adding 3rd edition does not overwrite 1st edition endDate');
+
+  // Section 4 channelFilters helper enforces per-event channel inclusion toggles
+  assert(matchesChannelFilters('LinkedIn', { meta: false, google: false, linkedin: true, tiktok: false, x: false }) === true, 'Allows enabled LinkedIn channel');
+  assert(matchesChannelFilters('Meta', { meta: false, google: false, linkedin: true, tiktok: false, x: false }) === false, 'Excludes disabled Meta channel');
+  assert(matchesChannelFilters('Google Ads', { meta: true, google: false, linkedin: true, tiktok: true, x: true }) === false, 'Excludes disabled Google channel');
+  assert(pageSrc.includes('matchesChannelFilters'), 'app/page.jsx enforces per-event channelFilters during ingestion');
+
+  // Multi-event global filter resolution for Weekly & Event Views
+  const multiCtx = resolveScopedEventContext(['LEAP EAST 27', 'LEAP EAST 26'], null, ['BIO 26', 'CPHI 26', 'LEAP EAST 26', 'LEAP EAST 27']);
+  assert(multiCtx.isMultiEventFiltered === true, 'Detects multi-event global selection');
+  assert(multiCtx.activeEventContext === null, 'Does not fall back to unrelated uniqueEvents[0] (BIO 26) when multiple events are selected');
+  assert(multiCtx.selectedFilterEvents.length === 2, 'Preserves both selected filter events for chooser/comparison UI');
+
+  const singleCtx = resolveScopedEventContext(['LEAP EAST 27'], null, ['BIO 26', 'LEAP EAST 27']);
+  assert(singleCtx.isMultiEventFiltered === false && singleCtx.activeEventContext === 'LEAP EAST 27', 'Uses explicit single filtered event');
+
+  const allUnselectedCtx = resolveScopedEventContext(['All'], null, ['BIO 26', 'LEAP EAST 26']);
+  assert(allUnselectedCtx.isMultiEventFiltered === false && allUnselectedCtx.activeEventContext === null, 'Does not default to BIO 26 when All Events is selected with no explicit single event');
+
+  const allCtx = resolveScopedEventContext(['All'], 'LEAP EAST 26', ['BIO 26', 'LEAP EAST 26']);
+  assert(allCtx.isMultiEventFiltered === false && allCtx.activeEventContext === 'LEAP EAST 26', 'Preserves explicit selectedEvent when global filter is All');
+
+  assert(
+    pageSrc.includes('Select One Event to View Weekly Data') &&
+    pageSrc.includes('All Events Selected in Top Filter — Choose 1 Event') &&
+    pageSrc.includes('Events Selected in Top Filter'),
+    'app/page.jsx displays clear multi-event and All Events selection guidance in Weekly and Event views instead of defaulting to BIO 26'
+  );
 }
 
 // -------------------------------------------------------------

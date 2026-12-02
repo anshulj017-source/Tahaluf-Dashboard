@@ -596,6 +596,9 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
 
   // Duplicate Event Template
   const handleDuplicateEvent = (event) => {
+    const bumpedLaunch = /^\d{4}-\d{2}-\d{2}$/.test(String(event.launchDate || ''))
+      ? `${parseInt(event.launchDate.slice(0, 4), 10) + 1}${event.launchDate.slice(4)}`
+      : (event.launchDate || '');
     const dupe = {
       ...event,
       id: `${event.id}-copy`,
@@ -610,8 +613,11 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       closedAt: '',
       nextLaunchDate: '',
       nextEditionStartDate: '',
+      launchDate: bumpedLaunch,
+      startDate: '',
       endDate: '',
-      forceEventName: event.forceEventName ?? Boolean(event.gid),
+      dateFilterMode: event.dateFilterMode === 'year-2026' || event.gid ? 'min-date' : (event.dateFilterMode || 'none'),
+      forceEventName: Boolean(event.forceEventName || event.gid),
       channelFilters: {
         meta: event.channelFilters?.meta ?? true,
         google: event.channelFilters?.google ?? true,
@@ -913,6 +919,37 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
           </div>
         </div>
       </div>
+
+      {/* SELF-SERVICE GUIDE: ADDING NEXT EDITION ON EXISTING SHEET */}
+      <details className="rounded-2xl border border-[#14a6d9]/30 bg-[#0a2442]/45 overflow-hidden">
+        <summary className="px-4 py-2.5 cursor-pointer select-none text-xs font-bold text-[#14a6d9] hover:text-[#cedc28] flex items-center justify-between gap-2 transition-colors">
+          <span className="flex items-center gap-2">
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <span>Quick Guide: How to Launch a Next-Year Edition (e.g. 2027) Sharing the Same Google Sheet</span>
+          </span>
+          <span className="text-[10px] text-gray-400 font-normal uppercase tracking-wider">Click to expand</span>
+        </summary>
+        <div className="px-4 pb-3.5 pt-2 border-t border-white/5 text-xs text-gray-300 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="p-2.5 rounded-xl bg-[#041628]/80 border border-white/5">
+            <div className="font-bold text-[#cedc28] mb-1">1. Duplicate Prior Event</div>
+            <p className="text-[11px] text-gray-300 leading-relaxed">
+              Click the <strong>Duplicate (Copy)</strong> icon on the prior edition (or click <strong>+ Add Event</strong> and enter the same Actuals Sheet GID). Keep <strong>Use Event Name instead of Sheet Event Name DB</strong> enabled so rows roll up cleanly under the new edition name.
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#041628]/80 border border-white/5">
+            <div className="font-bold text-[#14a6d9] mb-1">2. Set Start &amp; Launch Dates</div>
+            <p className="text-[11px] text-gray-300 leading-relaxed">
+              Set <strong>Start Date</strong> after the prior edition&apos;s launch date (to avoid overlaps), update <strong>Event Launch Date</strong> for W0 countdowns, and keep <strong>Date Filter Ingestion Mode</strong> on <em>Min-Date</em> or <em>Strict</em> (not 2026-only). Choose <strong>Admin Only</strong> or <strong>Public Active</strong> in Section 6.
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[#041628]/80 border border-white/5">
+            <div className="font-bold text-emerald-400 mb-1">3. Automatic Handoff on Save</div>
+            <p className="text-[11px] text-gray-300 leading-relaxed">
+              Saving automatically marks the prior edition <strong>Closed &amp; Locked</strong>, caps its End Date to the day before your new Start Date so intermediate post-event ads stay in <strong>Post Event</strong>, prevents double-counting, and refreshes dashboard views.
+            </p>
+          </div>
+        </div>
+      </details>
 
       {/* FILTER & SEARCH BAR */}
       <div className="card-surface p-4 rounded-2xl border border-white/5 flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -1283,6 +1320,12 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
               {/* TAB 1: VISUAL FORM VIEW */}
               {modalTab === 'form' && (
                 <div className="p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
+                  {isAddingNew && (
+                    <div className="p-3 rounded-2xl bg-[#14a6d9]/10 border border-[#14a6d9]/30 text-[11px] text-sky-100 leading-relaxed">
+                      <strong className="text-[#cedc28]">Next-Edition Tip:</strong> If this event shares a Google Sheet GID with a prior edition, set <strong>Start Date</strong> after the previous Event Launch Date, keep <strong>Date Filter Ingestion Mode</strong> on <em>Min-Date</em>/<em>Strict</em>, and keep <strong>Use Event Name instead of Sheet &quot;Event Name DB&quot; column</strong> checked. On save, the prior edition closes automatically and caps at <code className="text-sky-200">Start Date - 1 day</code> so <strong>Post Event</strong> weeks stay isolated without double-counting.
+                    </div>
+                  )}
+
                   {/* SECTION 1: CORE IDENTIFICATION */}
                   <div>
                     <div className="text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
@@ -1302,11 +1345,15 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           onChange={(e) => {
                             const newName = e.target.value;
                             const autoSlug = newName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+                            const keepSiblingSource = Boolean(
+                              editingEvent.sourceName &&
+                              editingEvent.sourceName !== editingEvent.name
+                            );
                             setEditingEvent({
                               ...editingEvent,
                               name: newName,
                               id: isAddingNew ? autoSlug : editingEvent.id,
-                              sourceName: newName
+                              sourceName: keepSiblingSource ? editingEvent.sourceName : newName
                             });
                           }}
                           placeholder="e.g. SMLC 26"
@@ -1398,12 +1445,40 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           type="text"
                           value={editingEvent.gid || ''}
                           onChange={(e) => {
-                            setEditingEvent({ ...editingEvent, gid: e.target.value });
+                            const nextGid = e.target.value;
+                            const cleanGid = String(nextGid || '').trim();
+                            const sharedSibling = cleanGid
+                              ? events.find(ev => String(ev.gid || '').trim() === cleanGid && ev.id !== (originalEventId || editingEvent.id) && ev.enabled !== false && ev.status !== 'inactive')
+                              : null;
+                            setEditingEvent({
+                              ...editingEvent,
+                              gid: nextGid,
+                              forceEventName: sharedSibling ? true : editingEvent.forceEventName,
+                              sourceName: (sharedSibling && (!editingEvent.sourceName || editingEvent.sourceName === editingEvent.name))
+                                ? (sharedSibling.sourceName || sharedSibling.name)
+                                : editingEvent.sourceName,
+                              dateFilterMode: (sharedSibling && editingEvent.dateFilterMode === 'none')
+                                ? 'min-date'
+                                : editingEvent.dateFilterMode
+                            });
                             setSheetValidationResult(null);
                           }}
                           placeholder="Leave empty for root sheet, or enter GID"
                           className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm font-mono text-white focus:outline-none focus:border-[#cedc28]/60"
                         />
+                        {(() => {
+                          const cleanGid = String(editingEvent.gid || '').trim();
+                          const sharedSiblings = cleanGid
+                            ? events.filter(ev => String(ev.gid || '').trim() === cleanGid && ev.id !== (originalEventId || editingEvent.id) && ev.enabled !== false && ev.status !== 'inactive')
+                            : [];
+                          if (sharedSiblings.length === 0) return null;
+                          return (
+                            <div className="mt-2 p-2.5 rounded-xl bg-[#14a6d9]/10 border border-[#14a6d9]/35 text-[11px] text-sky-100">
+                              <strong className="text-[#14a6d9]">Shared Sheet Detected</strong> ({sharedSiblings.map(s => s.name).join(', ')}):
+                              {' '}Set a <strong>Start Date</strong> after the prior launch date below. Saving automatically closes the prior edition, updates <em>Post Event</em> bounds, and prevents double-counting.
+                            </div>
+                          );
+                        })()}
                         {sheetValidationResult && (
                           <div className={`mt-2 p-2.5 rounded-xl text-xs border ${
                             sheetValidationResult.valid 
@@ -1474,6 +1549,23 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           <option value="standard">Standard (Standard Planned Spends Table)</option>
                           <option value="blackhat-text">Black Hat Text (Special Custom Header)</option>
                         </select>
+                      </div>
+
+                      {/* Source Sheet Event Name Tag */}
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest block mb-1">
+                          Source Sheet Event Name Tag (Optional — for Health Audit matching)
+                        </label>
+                        <input
+                          type="text"
+                          value={editingEvent.sourceName || ''}
+                          onChange={(e) => setEditingEvent({ ...editingEvent, sourceName: e.target.value })}
+                          placeholder="e.g. LEAP EAST 26 or GSTS (defaults to Event Name)"
+                          className="w-full bg-[#041628] border border-gray-600/50 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60"
+                        />
+                        <span className="text-[9px] text-gray-500 mt-0.5 block">
+                          Keep as the prior edition&apos;s sheet tag if the underlying tab still uses the older Event Name DB value in Google Sheets.
+                        </span>
                       </div>
 
                       {/* Force Event Name Override */}
@@ -1571,7 +1663,13 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                               type="date"
                               disabled={areOldDatesLocked}
                               value={editingEvent.launchDate || ''}
-                              onChange={(e) => setEditingEvent({ ...editingEvent, launchDate: e.target.value })}
+                              onChange={(e) => {
+                                const nextLaunch = e.target.value;
+                                const nextMode = (editingEvent.dateFilterMode === 'year-2026' && nextLaunch >= '2027-01-01')
+                                  ? 'min-date'
+                                  : editingEvent.dateFilterMode;
+                                setEditingEvent({ ...editingEvent, launchDate: nextLaunch, dateFilterMode: nextMode });
+                              }}
                               className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
                                 areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
                               }`}
@@ -1611,7 +1709,13 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                               type="date"
                               disabled={areOldDatesLocked}
                               value={editingEvent.startDate || ''}
-                              onChange={(e) => setEditingEvent({ ...editingEvent, startDate: e.target.value })}
+                              onChange={(e) => {
+                                const nextStart = e.target.value;
+                                const nextMode = (editingEvent.dateFilterMode === 'year-2026' && nextStart >= '2027-01-01')
+                                  ? 'min-date'
+                                  : editingEvent.dateFilterMode;
+                                setEditingEvent({ ...editingEvent, startDate: nextStart, dateFilterMode: nextMode });
+                              }}
                               className={`w-full bg-[#041628] border rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#cedc28]/60 ${
                                 areOldDatesLocked ? 'border-amber-500/30 opacity-60 cursor-not-allowed' : 'border-gray-600/50'
                               }`}

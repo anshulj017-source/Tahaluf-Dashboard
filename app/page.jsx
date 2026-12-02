@@ -5,7 +5,7 @@ import {
   TrendingUp, Globe, Layers, Activity, DollarSign, MousePointer2, 
   Eye, EyeOff, Shield, Zap, LayoutDashboard, ChevronDown, Search, Check, ShoppingCart,
   TableProperties, MonitorPlay, BarChart3, Smartphone, List, Download, RefreshCw, Users, Calendar, LayoutTemplate, PieChart, Grid, Map as MapIcon, LogOut,
-  Sparkles, Menu, X, SlidersHorizontal, Tv, Maximize2, Minimize2, MoreHorizontal, Settings, Bell
+  Sparkles, Menu, X, SlidersHorizontal, Tv, Maximize2, Minimize2, MoreHorizontal, Settings, Bell, AlertTriangle
 } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, AreaChart, Area } from 'recharts';
 import { ComposableMap, Geographies, Geography, ZoomableGroup } from 'react-simple-maps';
@@ -71,7 +71,9 @@ import {
   sanitizeDimensionValue,
   isUsableAdRow,
   matchesDateBounds,
-  isAggregatedRowNonZero
+  isAggregatedRowNonZero,
+  matchesChannelFilters,
+  resolveScopedEventContext
 } from '../lib/adDataFilters.mjs';
 import { DASHBOARD_FEATURES, DEFAULT_FEATURE_CONFIG, isFeatureEnabled } from '../lib/dashboardFeatures.mjs';
 import { isRootSuperAdmin } from '../lib/authConstants.mjs';
@@ -1695,18 +1697,31 @@ export default function App() {
         const targetEventName = shouldForceEventName ? (ev.name || ev.sourceName) : (ev.sourceName || ev.name);
         return fetchCsvDeduped(url).then(rawRows => {
           trackStreamProgress(ev.name, 'actuals');
+          const getRawDateYmd = (r) => {
+            const raw = (ev.fieldAliases?.date && r[ev.fieldAliases.date] !== undefined)
+              ? r[ev.fieldAliases.date]
+              : r.Date;
+            return raw ? String(raw).trim().slice(0, 10) : '';
+          };
           let rows = rawRows;
           if (ev.startDate) {
-            rows = rows.filter(r => r.Date && String(r.Date).trim().slice(0, 10) >= ev.startDate);
+            rows = rows.filter(r => {
+              const d = getRawDateYmd(r);
+              return d && d >= ev.startDate;
+            });
           }
           if (ev.endDate) {
-            rows = rows.filter(r => r.Date && String(r.Date).trim().slice(0, 10) <= ev.endDate);
+            rows = rows.filter(r => {
+              const d = getRawDateYmd(r);
+              return d && d <= ev.endDate;
+            });
           }
           if (ev.dateFilterMode === 'year-2026') {
-            rows = rows.filter(r => r.Date && String(r.Date).trim().startsWith('2026'));
+            rows = rows.filter(r => getRawDateYmd(r).startsWith('2026'));
           }
           return rows
             .map(r => parseRow(r, targetEventName, ev.portfolio, ev.fieldAliases, ev.business, shouldForceEventName))
+            .filter(r => matchesChannelFilters(r.channel, ev.channelFilters))
             .filter(isUsableAdRow);
         });
       });
@@ -1718,9 +1733,10 @@ export default function App() {
           const url = BASE_URL + `&gid=${ev.plannedGid}` + (isForceRefresh ? '&refresh=true' : '');
           if (ev.plannedType === 'blackhat-text' || ev.id === 'black-hat') {
             return d3.text(url).catch(() => '').then(text => {
-              trackStreamProgress('Black Hat', 'targets');
+              const targetPlannedName = ev.id === 'black-hat' ? 'Black Hat' : ev.name;
+              trackStreamProgress(targetPlannedName, 'targets');
               const bhRows = parseBlackHatPlanned(text);
-              return parsePlannedRows(bhRows, 'Black Hat').map((p, i) => ({
+              return parsePlannedRows(bhRows, targetPlannedName).map((p, i) => ({
                 ...p,
                 eventType: bhRows.filter(r => r.Channel && r.Channel.trim() !== '')[i]?.__eventType || 'Exhibition'
               }));
@@ -2674,62 +2690,123 @@ export default function App() {
     }
 
     if (activeTab === 'weekly') {
-      const activeEventContext = selectedEvent || (filterEvents.length === 1 && !filterEvents.includes('All') ? filterEvents[0] : (uniqueEvents.length > 0 ? uniqueEvents[0] : null));
+      const {
+        activeEventContext,
+        isMultiEventFiltered,
+        selectedFilterEvents
+      } = resolveScopedEventContext(filterEvents, selectedEvent, uniqueEvents);
 
-      if (!activeEventContext) {
-         return (
-           <div className="flex flex-col items-center justify-center min-h-[60vh] py-10 text-center w-full max-w-5xl mx-auto px-4">
-             <div className="p-4 rounded-3xl bg-[#cedc28]/10 border border-[#cedc28]/30 mb-5 shadow-[0_0_30px_rgba(206,220,40,0.15)]">
-               <Calendar className="w-12 h-12 text-[#cedc28]" />
-             </div>
-             <h2 className="text-3xl sm:text-4xl font-anton uppercase text-white tracking-wide mb-2">
-               Select an Event to Unlock Weekly Breakdown &amp; Trends
-             </h2>
-             <p className="text-[#eef7f5]/70 max-w-2xl text-sm mb-8">
-               Select an event from the hero filter in the top bar, or click any event card below to immediately load its full countdown timeline (<span className="text-[#cedc28] font-bold">W20 → W0</span>), weekly delivery metrics, and trend analysis.
-             </p>
+      if (isMultiEventFiltered || !activeEventContext) {
+        const weeklyCardEvents = isMultiEventFiltered ? selectedFilterEvents : uniqueEvents;
+        return (
+          <div className="flex flex-col items-center justify-center min-h-[60vh] py-10 text-center w-full max-w-5xl mx-auto px-4">
+            <div className={`p-4 rounded-3xl mb-5 ${
+              isMultiEventFiltered
+                ? 'bg-amber-500/15 border border-amber-400/40 shadow-[0_0_30px_rgba(245,158,11,0.18)]'
+                : 'bg-[#cedc28]/10 border border-[#cedc28]/30 shadow-[0_0_30px_rgba(206,220,40,0.15)]'
+            }`}>
+              {isMultiEventFiltered
+                ? <AlertTriangle className="w-12 h-12 text-amber-300" />
+                : <Calendar className="w-12 h-12 text-[#cedc28]" />}
+            </div>
+            <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider mb-3 border ${
+              isMultiEventFiltered
+                ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                : 'bg-[#cedc28]/10 border-[#cedc28]/30 text-[#cedc28]'
+            }`}>
+              <span>
+                {isMultiEventFiltered
+                  ? `${selectedFilterEvents.length} Events Selected in Top Filter — Choose 1 Event`
+                  : 'All Events Selected in Top Filter — Choose 1 Event'}
+              </span>
+            </div>
+            <h2 className="text-3xl sm:text-4xl font-anton uppercase text-white tracking-wide mb-2">
+              {isMultiEventFiltered
+                ? 'Select One Event to View Weekly Data'
+                : 'Select an Event to Unlock Weekly Breakdown & Trends'}
+            </h2>
+            <p className="text-[#eef7f5]/80 max-w-2xl text-sm mb-6">
+              {isMultiEventFiltered ? (
+                <>
+                  <span className="text-[#cedc28] font-bold">{selectedFilterEvents.join(', ')}</span> are currently selected in the top Event filter. Weekly View tracks one event&apos;s <span className="font-semibold text-white">W20 → W0</span> countdown and Launch Date at a time—pick one event below to load its data, or compare them in Event View.
+                </>
+              ) : (
+                <>
+                  <span className="text-[#cedc28] font-bold">All Events</span> is selected in the top Event filter. Weekly View requires a single event to calculate its <span className="font-semibold text-white">W20 → W0</span> countdown timeline and pacing—select one event below or from the top dropdown.
+                </>
+              )}
+            </p>
 
-             <div className="w-full grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-               {uniqueEvents.map(evName => {
-                 const evTimeline = eventWeekTimelines[evName] || eventWeekTimelines[evName.toUpperCase()] || [];
-                 const maxWeek = evTimeline[0]?.week || 'Dynamic';
-                 const portfolio = eventPortfolioMap[evName] || 'P1';
+            {isMultiEventFiltered && (
+              <div className="flex flex-wrap items-center justify-center gap-3 mb-7">
+                <button
+                  type="button"
+                  onClick={() => {
+                    React.startTransition(() => {
+                      setFilterEvents(['All']);
+                      setSelectedEvent(null);
+                    });
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-gray-200 transition-colors cursor-pointer"
+                >
+                  Show All Event Options
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    React.startTransition(() => {
+                      setActiveTab('campaign');
+                    });
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#14a6d9]/15 hover:bg-[#14a6d9]/25 border border-[#14a6d9]/40 text-xs font-bold text-[#14a6d9] transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>Compare These {selectedFilterEvents.length} Events in Event View →</span>
+                </button>
+              </div>
+            )}
 
-                 return (
-                   <button
-                     key={evName}
-                     type="button"
-                     onClick={() => {
-                       React.startTransition(() => {
-                         setFilterEvents([evName]);
-                         setSelectedEvent(evName);
-                       });
-                     }}
-                     className="group text-left p-5 rounded-2xl bg-[#0a2442]/80 hover:bg-[#0a2442] border border-[#cedc28]/30 hover:border-[#cedc28] shadow-lg hover:shadow-[0_0_25px_rgba(206,220,40,0.25)] transition-all transform hover:-translate-y-1 cursor-pointer flex flex-col justify-between"
-                   >
-                     <div>
-                       <div className="flex items-center justify-between mb-3">
-                         <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#14a6d9]/20 text-[#14a6d9] border border-[#14a6d9]/30">
-                           {portfolio}
-                         </span>
-                         <span className="text-[10px] font-bold text-gray-400 group-hover:text-[#cedc28] transition-colors">
-                           {maxWeek} → W0
-                         </span>
-                       </div>
-                       <h3 className="text-lg font-black text-white group-hover:text-[#cedc28] transition-colors truncate">
-                         {evName}
-                       </h3>
-                     </div>
-                     <div className="mt-4 pt-3 border-t border-[#cedc28]/10 flex items-center justify-between text-xs text-[#14a6d9] font-bold group-hover:text-[#cedc28]">
-                       <span>View Timeline</span>
-                       <span className="transition-transform group-hover:translate-x-1">→</span>
-                     </div>
-                   </button>
-                 );
-               })}
-             </div>
-           </div>
-         );
+            <div className="w-full grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              {weeklyCardEvents.map(evName => {
+                const evTimeline = eventWeekTimelines[evName] || eventWeekTimelines[evName.toUpperCase()] || [];
+                const maxWeek = evTimeline[0]?.week || 'Dynamic';
+                const portfolio = eventPortfolioMap[evName] || 'P1';
+
+                return (
+                  <button
+                    key={evName}
+                    type="button"
+                    onClick={() => {
+                      React.startTransition(() => {
+                        setFilterEvents([evName]);
+                        setSelectedEvent(evName);
+                      });
+                    }}
+                    className="group text-left p-5 rounded-2xl bg-[#0a2442]/80 hover:bg-[#0a2442] border border-[#cedc28]/35 hover:border-[#cedc28] shadow-lg hover:shadow-[0_0_25px_rgba(206,220,40,0.25)] transition-all transform hover:-translate-y-1 cursor-pointer flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#14a6d9]/20 text-[#14a6d9] border border-[#14a6d9]/30">
+                          {portfolio}
+                        </span>
+                        <span className="text-[10px] font-bold text-gray-400 group-hover:text-[#cedc28] transition-colors">
+                          {maxWeek} → W0
+                        </span>
+                      </div>
+                      <h3 className="text-lg font-black text-white group-hover:text-[#cedc28] transition-colors truncate">
+                        {evName}
+                      </h3>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-[#cedc28]/10 flex items-center justify-between text-xs text-[#14a6d9] font-bold group-hover:text-[#cedc28]">
+                      <span>{isMultiEventFiltered ? `View ${evName}` : 'View Timeline'}</span>
+                      <span className="transition-transform group-hover:translate-x-1">→</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
       }
 
       let baseWeeklyData = filteredAdData.filter(d => d.eventNameDB === activeEventContext);
@@ -2989,8 +3066,11 @@ export default function App() {
     }
     
     if (activeTab === 'campaign') {
-      const activeEventContext = selectedEvent || (filterEvents.length === 1 && !filterEvents.includes('All') ? filterEvents[0] : (uniqueEvents.length > 0 ? uniqueEvents[0] : null));
-      const isMultiEventComparison = filterEvents.length > 1 && !filterEvents.includes('All');
+      const {
+        activeEventContext,
+        isMultiEventFiltered: isMultiEventComparison,
+        selectedFilterEvents
+      } = resolveScopedEventContext(filterEvents, selectedEvent, uniqueEvents);
 
       if (!activeEventContext && !isMultiEventComparison) {
         return (
@@ -2998,11 +3078,14 @@ export default function App() {
             <div className="p-4 rounded-3xl bg-[#cedc28]/10 border border-[#cedc28]/30 mb-5 shadow-[0_0_30px_rgba(206,220,40,0.15)]">
               <Activity className="w-12 h-12 text-[#cedc28]" />
             </div>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#cedc28]/10 border border-[#cedc28]/30 text-[#cedc28] text-xs font-extrabold uppercase tracking-wider mb-3">
+              <span>All Events Selected in Top Filter — Choose 1 Event</span>
+            </div>
             <h2 className="text-3xl sm:text-4xl font-anton uppercase text-white tracking-wide mb-2">
               Select an Event to Unlock Event Breakdown &amp; Analysis
             </h2>
-            <p className="text-[#eef7f5]/70 max-w-2xl text-sm mb-6">
-              Select an event from the hero filter in the top bar, or click any event card below to immediately load its full campaign performance, phase pacing, channels, and delivery metrics.
+            <p className="text-[#eef7f5]/80 max-w-2xl text-sm mb-6">
+              <span className="text-[#cedc28] font-bold">All Events</span> is selected in the top Event filter. Campaign phase breakdowns, channels, and funnel delivery require selecting a single event below (or from the top filter), or run a cross-event comparison.
             </p>
 
             {featureAllowed('benchmarkComparison') && (
@@ -3065,13 +3148,17 @@ export default function App() {
         );
       }
 
-      const activeAdData = activeEventContext ? filteredAdData.filter(d => d.eventNameDB === activeEventContext) : filteredAdData;
-      const effectiveFilterEvents = activeEventContext ? [activeEventContext] : filterEvents;
+      const activeAdData = isMultiEventComparison
+        ? filteredAdData
+        : (activeEventContext ? filteredAdData.filter(d => d.eventNameDB === activeEventContext) : filteredAdData);
+      const effectiveFilterEvents = isMultiEventComparison
+        ? selectedFilterEvents
+        : (activeEventContext ? [activeEventContext] : filterEvents);
 
       return (
         <div className="space-y-6 w-full">
           {/* Event Header with In-View Event Switcher & Filter */}
-          <div className="flex justify-between items-center card-surface backdrop-blur-2xl p-6 rounded-3xl border border-[#cedc28]/20 shadow-xl mb-4 relative z-30" style={{ overflow: 'visible' }}>
+          <div className="flex justify-between items-center card-surface backdrop-blur-2xl p-6 rounded-3xl border border-[#cedc28]/20 shadow-xl mb-4 relative z-30 flex-wrap gap-3" style={{ overflow: 'visible' }}>
             <div className="flex items-center gap-4 flex-wrap">
               <h2 className="text-3xl font-anton uppercase text-white flex items-center gap-2">
                 <Activity className="text-[#cedc28]" /> Event View:
@@ -3080,7 +3167,7 @@ export default function App() {
               <MultiSelect 
                 label="Event" 
                 options={uniqueEvents} 
-                selected={activeEventContext ? [activeEventContext] : (uniqueEvents.length > 0 ? [uniqueEvents[0]] : [])} 
+                selected={isMultiEventComparison ? selectedFilterEvents : (activeEventContext ? [activeEventContext] : (uniqueEvents.length > 0 ? [uniqueEvents[0]] : []))} 
                 onChange={(next) => {
                   const ev = next[0];
                   if (ev && ev !== 'All') {
@@ -3097,12 +3184,55 @@ export default function App() {
               />
             </div>
             {isMultiEventComparison && (
-              <div className="text-xs font-bold px-3 py-1.5 rounded-xl bg-[#14a6d9]/15 border border-[#14a6d9]/30 text-[#14a6d9] flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5" />
+              <div className="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-200 flex items-center gap-2 flex-wrap">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>Comparing {filterEvents.length} Events (Relative Timeline)</span>
               </div>
             )}
           </div>
+
+          {isMultiEventComparison && (
+            <div className="p-4 sm:p-5 rounded-2xl border border-amber-400/35 bg-amber-500/10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shadow-md">
+              <div className="text-xs text-amber-100/90 space-y-1">
+                <div className="font-extrabold uppercase tracking-wider text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>{selectedFilterEvents.length} Events Selected in Top Filter: {selectedFilterEvents.join(', ')}</span>
+                </div>
+                <p className="text-[11px] text-amber-100/80">
+                  Detailed campaign phase &amp; ad breakdowns require one event. Showing cross-event Relative Timeline comparison below—click an event button to inspect it individually:
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {selectedFilterEvents.map(evName => (
+                  <button
+                    key={evName}
+                    type="button"
+                    onClick={() => {
+                      React.startTransition(() => {
+                        setFilterEvents([evName]);
+                        setSelectedEvent(evName);
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#041628]/80 hover:bg-[#cedc28] text-white hover:text-[#1a302e] border border-[#cedc28]/40 text-xs font-bold transition-all cursor-pointer"
+                  >
+                    Select {evName} →
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    React.startTransition(() => {
+                      setFilterEvents(['All']);
+                      setSelectedEvent(null);
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-200 border border-white/15 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Clear Selection
+                </button>
+              </div>
+            </div>
+          )}
 
           <CampaignView 
             adData={activeAdData} 
