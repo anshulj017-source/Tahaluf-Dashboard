@@ -7,6 +7,7 @@ import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { summarizeApiUsage } from '../lib/apiUsage.mjs';
+import * as dashboardFeatures from '../lib/dashboardFeatures.mjs';
 
 const require = createRequire(import.meta.url);
 async function load(file, overrides = {}, globals = {}) {
@@ -16,7 +17,11 @@ async function load(file, overrides = {}, globals = {}) {
   } }).outputText;
   const sandboxModule = { exports: {} };
   vm.runInNewContext(compiled, {
-    module: sandboxModule, exports: sandboxModule.exports, require: name => Object.hasOwn(overrides, name) ? overrides[name] : require(name),
+    module: sandboxModule, exports: sandboxModule.exports, require: name => {
+      if (Object.hasOwn(overrides, name)) return overrides[name];
+      if (name.endsWith('/dashboardFeatures.mjs') || name === '../lib/dashboardFeatures.mjs') return dashboardFeatures;
+      return require(name);
+    },
     console, URL, URLSearchParams, ...globals
   });
   return sandboxModule.exports;

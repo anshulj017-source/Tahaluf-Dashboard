@@ -78,6 +78,8 @@ import {
 import {
   DASHBOARD_FEATURES,
   DEFAULT_FEATURE_CONFIG,
+  CPU_SAVER_POWER_FEATURE_IDS,
+  applyCpuSaverFeaturesPreset,
   isFeatureEnabled,
   validateFeatureModes
 } from '../lib/dashboardFeatures.mjs';
@@ -1758,6 +1760,19 @@ function testEditionOverlapAndTransitionRules() {
   ]);
   assert(channelSplitOk.valid, 'Allows disjoint channel splits on the same sheet GID');
   assert(dayBeforeYmd('2026-11-27') === '2026-11-26', 'dayBeforeYmd handles calendar subtraction cleanly');
+
+  // 5. Verify CPU Saver power-feature preset + config persistence + stale client cache invalidation
+  assert(CPU_SAVER_POWER_FEATURE_IDS.includes('aiSummary') && CPU_SAVER_POWER_FEATURE_IDS.includes('healthAlertPopup'), 'CPU Saver preset covers heavy AI & health alert features');
+  const disabledModes = applyCpuSaverFeaturesPreset(DEFAULT_FEATURE_CONFIG.modes, CPU_SAVER_POWER_FEATURE_IDS, { restore: false });
+  assert(CPU_SAVER_POWER_FEATURE_IDS.every(id => disabledModes[id] === 'disabled'), '1-click CPU Saver preset sets all selected power-saving features to disabled');
+  const restoredModes = applyCpuSaverFeaturesPreset(disabledModes, ['aiSummary'], { restore: true });
+  assert(restoredModes.aiSummary !== 'disabled' && restoredModes.healthAlertPopup === 'disabled', 'Individual CPU Saver feature can be unselected/restored independently');
+
+  const budgetsCfg = JSON.parse(fs.readFileSync('config/apiBudgets.json', 'utf-8'));
+  assert(budgetsCfg?.policy?.lowQuotaMode === true, 'Tracked config/apiBudgets.json keeps CPU Saver lowQuotaMode enabled across deploys');
+  const pageSrc = fs.readFileSync('app/page.jsx', 'utf-8');
+  assert(pageSrc.includes('clearClientDashboardCache') && pageSrc.includes('getEventsConfigSignature'), 'app/page.jsx invalidates stale IndexedDB cache and refreshes when events config changes');
+  assert(pageSrc.includes('!lowQuotaMode && healthAlertCount > 0'), 'app/page.jsx suppresses header health alert badges while CPU Saver lowQuotaMode is active');
 }
 
 // -------------------------------------------------------------

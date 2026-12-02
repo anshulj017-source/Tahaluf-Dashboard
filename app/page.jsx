@@ -47,7 +47,26 @@ import {
   trackTrendView, 
   trackExport 
 } from '../lib/analyticsTracker.js';
-import { getClientDashboardCache, setClientDashboardCache } from '../lib/clientCache.js';
+import { getClientDashboardCache, setClientDashboardCache, clearClientDashboardCache } from '../lib/clientCache.js';
+
+const getEventsConfigSignature = (eventsList = []) => JSON.stringify(
+  (eventsList || [])
+    .filter(ev => ev && ev.enabled !== false && ev.status !== 'inactive')
+    .map(ev => [
+      ev.id || '',
+      ev.name || '',
+      ev.sourceName || '',
+      ev.gid || '',
+      ev.startDate || '',
+      ev.endDate || '',
+      ev.launchDate || '',
+      ev.dateFilterMode || '',
+      ev.status || '',
+      ev.visibility || '',
+      Boolean(ev.forceEventName),
+      Boolean(ev.isClosed)
+    ])
+);
 import {
   sanitizeDimensionValue,
   isUsableAdRow,
@@ -1087,10 +1106,17 @@ export default function App() {
   }, [dateRange, filterWeeks, filterPortfolios, filterEvents, filterEventTypes, filterPhases, filterChannels, filterMarkets, filterBusinesses]);
 
   // Instant Client Cache Warmup (<30ms load time from IndexedDB)
+  const cachedEventsSignatureRef = useRef('');
+  const eventsConfigurationRef = useRef([]);
+  useEffect(() => {
+    eventsConfigurationRef.current = eventsConfiguration;
+  }, [eventsConfiguration]);
+
   useEffect(() => {
     let mounted = true;
     getClientDashboardCache().then(cached => {
       if (!mounted || !cached) return;
+      cachedEventsSignatureRef.current = getEventsConfigSignature(cached.eventsConfig || []);
       if (cached.ads && Array.isArray(cached.ads) && cached.ads.length > 0) {
         const hydratedAds = cached.ads
           .map(d => ({
@@ -1603,6 +1629,14 @@ export default function App() {
 
       setEventsConfiguration(configuredEvents);
 
+      // Invalidate stale IndexedDB rows cleanly whenever event definitions or date slices changed
+      const liveEventsSig = getEventsConfigSignature(configuredEvents);
+      if (cachedEventsSignatureRef.current && cachedEventsSignatureRef.current !== liveEventsSig) {
+        cachedEventsSignatureRef.current = liveEventsSig;
+        clearClientDashboardCache().catch(() => {});
+        setIsRefreshingData(true);
+      }
+
       const effectiveRole = (isAdminRole && !simulatingStandardUser) ? (userRole === 'super_admin' ? 'super_admin' : 'admin') : 'standard';
 
       // Filter for active events based on effectiveRole & auto-publish
@@ -1643,6 +1677,15 @@ export default function App() {
         return acc;
       }, {});
 
+      // Deduplicate identical sheet URL fetches within a single load (e.g. shared GID across 2026 & 2027 editions)
+      const inflightCsvByUrl = new Map();
+      const fetchCsvDeduped = (url) => {
+        if (!inflightCsvByUrl.has(url)) {
+          inflightCsvByUrl.set(url, fetchCsvSafe(url));
+        }
+        return inflightCsvByUrl.get(url);
+      };
+
       // Fetch actuals for active events
       const actualsPromises = activeEvents.map(ev => {
         const url = BASE_URL + (ev.gid ? `&gid=${ev.gid}` : '') + (isForceRefresh ? '&refresh=true' : '');
@@ -1650,14 +1693,14 @@ export default function App() {
         const hasSharedGidStartDate = Boolean(evGid && gidCounts[evGid] > 1 && ev.id !== 'bio-cphi-main' && ev.startDate);
         const shouldForceEventName = Boolean(ev.forceEventName || hasSharedGidStartDate);
         const targetEventName = shouldForceEventName ? (ev.name || ev.sourceName) : (ev.sourceName || ev.name);
-        return fetchCsvSafe(url).then(rawRows => {
+        return fetchCsvDeduped(url).then(rawRows => {
           trackStreamProgress(ev.name, 'actuals');
           let rows = rawRows;
           if (ev.startDate) {
-            rows = rows.filter(r => r.Date && String(r.Date).trim() >= ev.startDate);
+            rows = rows.filter(r => r.Date && String(r.Date).trim().slice(0, 10) >= ev.startDate);
           }
           if (ev.endDate) {
-            rows = rows.filter(r => r.Date && String(r.Date).trim() <= ev.endDate);
+            rows = rows.filter(r => r.Date && String(r.Date).trim().slice(0, 10) <= ev.endDate);
           }
           if (ev.dateFilterMode === 'year-2026') {
             rows = rows.filter(r => r.Date && String(r.Date).trim().startsWith('2026'));
@@ -3526,7 +3569,7 @@ export default function App() {
                   <span className="inline font-bold">TV</span>
                 </button>
               )}
-              {healthAlertCount > 0 && (featureAllowed('healthAlertPopup') || featureAllowed('healthBanner')) && (
+              {!lowQuotaMode && healthAlertCount > 0 && (featureAllowed('healthAlertPopup') || featureAllowed('healthBanner')) && (
                 <button
                   type="button"
                   onClick={() => setHealthModalOpen(true)}
@@ -3613,7 +3656,7 @@ export default function App() {
                   </span>
                 )}
               </button>
-              {healthAlertCount > 0 && (featureAllowed('healthAlertPopup') || featureAllowed('healthBanner')) && (
+              {!lowQuotaMode && healthAlertCount > 0 && (featureAllowed('healthAlertPopup') || featureAllowed('healthBanner')) && (
                 <button
                   type="button"
                   onClick={() => setHealthModalOpen(true)}
@@ -3944,7 +3987,16 @@ export default function App() {
             isFeatureAllowed={featureAllowed}
             initialEvents={eventsConfiguration}
             onFeaturesSaved={setFeatureConfig}
-            onEventsSaved={setEventsConfiguration}
+            onEventsSaved={(updated) => {
+              const prevSig = getEventsConfigSignature(eventsConfigurationRef.current);
+              const nextSig = getEventsConfigSignature(updated);
+              setEventsConfiguration(updated);
+              if (prevSig !== nextSig) {
+                clearClientDashboardCache().catch(() => {});
+                cachedEventsSignatureRef.current = nextSig;
+                handleRefreshAll();
+              }
+            }}
             onSignOut={handleSignOut}
             lowQuotaMode={lowQuotaMode}
             onToggleLowQuota={handleToggleLowQuota}

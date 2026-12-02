@@ -1,0 +1,49 @@
+{
+  "services": {},
+  "policy": {
+    "lowQuotaMode": true
+  },
+  "updatedAt": "2026-12-02T10:15:19.209Z",
+  "monitoredServices": [
+    "analytics",
+    "vercel",
+    "firestore",
+    "sheets",
+    "smtp",
+    "firebase-auth"
+  ],
+  "alertThresholds": {
+    "analytics": {
+      "70": true,
+      "90": true
+    },
+    "ga4": {
+      "70": false,
+      "90": false
+    },
+    "vercel": {
+      "70": true,
+      "90": true
+    },
+    "firestore": {
+      "70": true,
+      "90": true
+    },
+    "sheets": {
+      "70": true,
+      "90": true
+    },
+    "smtp": {
+      "70": true,
+      "90": true
+    },
+    "firebase-auth": {
+      "70": true,
+      "90": true
+    },
+    "tiktok": {
+      "70": false,
+      "90": false
+    }
+  }
+}

@@ -53,9 +53,7 @@ export async function GET() {
         message: 'Health alerts checking and reporting is completely disabled in CPU Saver mode.'
       }, {
         headers: {
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
-          'CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
-          'Vercel-CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600'
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
         }
       });
     }

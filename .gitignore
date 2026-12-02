@@ -34,7 +34,6 @@ yarn-error.log*
 .env*
 /config/healthNotifications.json
 /config/apiUsage.json
-/config/apiBudgets.json
 /config/quotaAlerts.json
 /config/dimensionStandards.json
 

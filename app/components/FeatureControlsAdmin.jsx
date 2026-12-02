@@ -8,7 +8,13 @@ import {
   ChevronDown, Check, X, Plus, UserCheck, History, Clock, Calendar
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
-import { DASHBOARD_FEATURES, DEFAULT_FEATURE_CONFIG, isFeatureEnabled } from '../../lib/dashboardFeatures.mjs';
+import {
+  DASHBOARD_FEATURES,
+  DEFAULT_FEATURE_CONFIG,
+  CPU_SAVER_POWER_FEATURE_IDS,
+  applyCpuSaverFeaturesPreset,
+  isFeatureEnabled
+} from '../../lib/dashboardFeatures.mjs';
 import { isRootSuperAdmin } from '../../lib/authConstants.mjs';
 import { useAdminDirtyGuard } from './AdminUI';
 
@@ -610,6 +616,14 @@ export default function FeatureControlsAdmin({
       });
       setModes(newModes);
       setNotice('Applied Minimal / Staging preset. Secondary views restricted to administrators.');
+    } else if (type === 'cpu_saver') {
+      const newModes = applyCpuSaverFeaturesPreset(modes, CPU_SAVER_POWER_FEATURE_IDS, { restore: false });
+      setModes(newModes);
+      setNotice(`Disabled all ${CPU_SAVER_POWER_FEATURE_IDS.length} CPU Saver heavy & alert features in 1 click. Click "Save Changes" to publish (or adjust any individual card below).`);
+    } else if (type === 'restore_cpu_saver') {
+      const newModes = applyCpuSaverFeaturesPreset(modes, CPU_SAVER_POWER_FEATURE_IDS, { restore: true });
+      setModes(newModes);
+      setNotice('Unselected / restored CPU Saver preset features to their default visibility. Click "Save Changes" to publish.');
     }
   };
 
@@ -993,6 +1007,20 @@ export default function FeatureControlsAdmin({
             className="px-2.5 py-1 text-xs rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:bg-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40 transition-all font-medium"
           >
             Admin Staging Only
+          </button>
+          <button
+            onClick={() => applyPreset('cpu_saver')}
+            className="px-2.5 py-1 text-xs rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 hover:text-white transition-all font-bold"
+            title="Turn off all AI, advanced analytics, TV, Web Traffic, and alert popup features in 1 click"
+          >
+            ⚡ CPU Saver (Disable {CPU_SAVER_POWER_FEATURE_IDS.length} Heavy Features)
+          </button>
+          <button
+            onClick={() => applyPreset('restore_cpu_saver')}
+            className="px-2.5 py-1 text-xs rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:bg-amber-500/20 hover:text-amber-300 hover:border-amber-500/40 transition-all font-medium"
+            title="Unselect and restore CPU Saver preset features to their default access tiers"
+          >
+            Restore CPU Saver Features
           </button>
         </div>
 

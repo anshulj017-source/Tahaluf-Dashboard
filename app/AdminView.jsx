@@ -7,6 +7,12 @@ import AnalyticsAdmin from './components/AnalyticsAdmin';
 import ApiQuotasAdmin from './components/ApiQuotasAdmin';
 import FeatureControlsAdmin from './components/FeatureControlsAdmin';
 import { AdminDialog, useAdminView, useAdminDirtyGuard } from './components/AdminUI';
+import {
+  DASHBOARD_FEATURES,
+  DEFAULT_FEATURE_CONFIG,
+  CPU_SAVER_POWER_FEATURE_IDS,
+  applyCpuSaverFeaturesPreset
+} from '../lib/dashboardFeatures.mjs';
 
 const ROOT_ADMIN_EMAILS = new Set([
   'mohammad.jhone9@gmail.com',
@@ -294,6 +300,55 @@ export default function AdminView({
     return headers;
   };
 
+  const savePowerFeatureModes = async (nextModes) => {
+    try {
+      const headers = await getAdminHeaders();
+      const baseConfig = featureConfig || DEFAULT_FEATURE_CONFIG;
+      const res = await fetch('/api/admin/features', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          modes: nextModes,
+          customUsers: baseConfig.customUsers || {},
+          revision: baseConfig.revision ?? 0
+        })
+      });
+      const data = await res.json();
+      if (data.success && data.config) {
+        try {
+          localStorage.setItem('tahaluf_cached_features', JSON.stringify(data.config));
+        } catch {}
+        if (typeof onFeaturesSaved === 'function') {
+          onFeaturesSaved(data.config);
+        }
+      }
+    } catch (err) {
+      console.warn('Could not sync power-saving feature modes:', err);
+    }
+  };
+
+  const handleTogglePowerFeature = async (featureId, disableIt) => {
+    setSavingCpuPolicy(true);
+    try {
+      const currentModes = { ...DEFAULT_FEATURE_CONFIG.modes, ...(featureConfig?.modes || {}) };
+      const nextModes = applyCpuSaverFeaturesPreset(currentModes, [featureId], { restore: !disableIt });
+      await savePowerFeatureModes(nextModes);
+    } finally {
+      setSavingCpuPolicy(false);
+    }
+  };
+
+  const handleApplyAllPowerFeatures = async (disableAll) => {
+    setSavingCpuPolicy(true);
+    try {
+      const currentModes = { ...DEFAULT_FEATURE_CONFIG.modes, ...(featureConfig?.modes || {}) };
+      const nextModes = applyCpuSaverFeaturesPreset(currentModes, CPU_SAVER_POWER_FEATURE_IDS, { restore: !disableAll });
+      await savePowerFeatureModes(nextModes);
+    } finally {
+      setSavingCpuPolicy(false);
+    }
+  };
+
   const handleToggleCpuSaver = async (targetMode = !cpuSaverMode) => {
     setSavingCpuPolicy(true);
     try {
@@ -301,7 +356,15 @@ export default function AdminView({
       const res = await fetch('/api/admin/quotas', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ action: 'save-policy', lowQuotaMode: targetMode })
+        body: JSON.stringify({
+          action: 'save-policy',
+          lowQuotaMode: targetMode,
+          pauseAnalyticsTracking: targetMode,
+          pauseApiUsageTracking: targetMode,
+          pauseBackgroundPolling: targetMode,
+          pauseDimensionValidation: targetMode,
+          pauseHealthCron: targetMode
+        })
       });
       const data = await res.json();
       if (data.success && data.policy) {
@@ -314,6 +377,11 @@ export default function AdminView({
         }
         if (typeof onPolicySaved === 'function') {
           onPolicySaved(data.policy);
+        }
+        if (targetMode && featureConfig) {
+          const currentModes = { ...DEFAULT_FEATURE_CONFIG.modes, ...(featureConfig.modes || {}) };
+          const nextModes = applyCpuSaverFeaturesPreset(currentModes, CPU_SAVER_POWER_FEATURE_IDS, { restore: false });
+          await savePowerFeatureModes(nextModes);
         }
       }
     } catch (err) {
@@ -844,7 +912,7 @@ export default function AdminView({
                 className="px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
-                <span>Subsystems</span>
+                <span>Subsystems &amp; Features</span>
                 <ChevronDown className={`h-3 w-3 text-slate-400 transition-transform duration-200 ${showSubsystemToggles ? 'rotate-180' : ''}`} />
               </button>
 
@@ -942,6 +1010,70 @@ export default function AdminView({
                   className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 h-4 w-4 bg-slate-800 cursor-pointer"
                 />
               </label>
+
+              {/* Power-Saving UI & Analytics Features (1-click disable or individual selection) */}
+              <div className="sm:col-span-2 lg:col-span-3 mt-2 pt-3 border-t border-slate-700/50 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                      Power-Saving Dashboard &amp; Alert Features (Checked = Turned Off)
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Turn all heavy/alert features off in one click or unselect individual features to keep them active.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingCpuPolicy}
+                      onClick={() => handleApplyAllPowerFeatures(true)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 text-[10px] font-bold transition-all disabled:opacity-50"
+                    >
+                      Disable All ({CPU_SAVER_POWER_FEATURE_IDS.length})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingCpuPolicy}
+                      onClick={() => handleApplyAllPowerFeatures(false)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600/60 text-slate-300 hover:text-white hover:border-amber-400/50 text-[10px] font-bold transition-all disabled:opacity-50"
+                    >
+                      Unselect All (Restore Defaults)
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {CPU_SAVER_POWER_FEATURE_IDS.map(featId => {
+                    const feat = DASHBOARD_FEATURES.find(f => f.id === featId);
+                    if (!feat) return null;
+                    const currentMode = featureConfig?.modes?.[featId] ?? DEFAULT_FEATURE_CONFIG.modes[featId];
+                    const isDisabledInFeatures = currentMode === 'disabled';
+                    return (
+                      <label
+                        key={featId}
+                        className={`flex items-center justify-between p-2 rounded-xl border cursor-pointer transition-colors ${
+                          isDisabledInFeatures
+                            ? 'bg-emerald-950/30 border-emerald-500/30'
+                            : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="font-semibold text-slate-200 truncate">{feat.name}</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {isDisabledInFeatures ? 'Disabled (Saving CPU)' : `Active (${currentMode})`}
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          disabled={savingCpuPolicy}
+                          checked={isDisabledInFeatures}
+                          onChange={e => handleTogglePowerFeature(featId, e.target.checked)}
+                          className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 h-4 w-4 bg-slate-800 cursor-pointer shrink-0"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
         </div>

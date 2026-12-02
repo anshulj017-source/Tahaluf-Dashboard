@@ -6,10 +6,18 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET() {
+  let bundledBudgets = { services: {}, updatedAt: null };
+  try {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const budgetsFile = path.join(process.cwd(), 'config', 'apiBudgets.json');
+    bundledBudgets = JSON.parse(await fs.readFile(budgetsFile, 'utf8'));
+  } catch {}
+
   try {
     const [rawConfig, budgets] = await Promise.all([
       readAdminSetting('dashboardFeatures', DEFAULT_FEATURE_CONFIG),
-      readAdminSetting('apiBudgets', { services: {}, updatedAt: null })
+      readAdminSetting('apiBudgets', bundledBudgets)
     ]);
     const config = {
       ...DEFAULT_FEATURE_CONFIG,
@@ -44,9 +52,17 @@ export async function GET() {
         modes: { ...DEFAULT_FEATURE_CONFIG.modes, ...(diskConfig?.modes || {}) },
         customUsers: { ...(diskConfig?.customUsers || {}) }
       };
-      return NextResponse.json({ success: true, config: fallbackConfig, policy: { lowQuotaMode: false } }, { headers: { 'Cache-Control': 'no-store' } });
+      const fallbackPolicy = {
+        lowQuotaMode: bundledBudgets?.policy?.lowQuotaMode === true,
+        ...(bundledBudgets?.policy?.pauseAnalyticsTracking !== undefined ? { pauseAnalyticsTracking: bundledBudgets.policy.pauseAnalyticsTracking === true } : {}),
+        ...(bundledBudgets?.policy?.pauseApiUsageTracking !== undefined ? { pauseApiUsageTracking: bundledBudgets.policy.pauseApiUsageTracking === true } : {}),
+        ...(bundledBudgets?.policy?.pauseBackgroundPolling !== undefined ? { pauseBackgroundPolling: bundledBudgets.policy.pauseBackgroundPolling === true } : {}),
+        ...(bundledBudgets?.policy?.pauseDimensionValidation !== undefined ? { pauseDimensionValidation: bundledBudgets.policy.pauseDimensionValidation === true } : {}),
+        ...(bundledBudgets?.policy?.pauseHealthCron !== undefined ? { pauseHealthCron: bundledBudgets.policy.pauseHealthCron === true } : {}),
+      };
+      return NextResponse.json({ success: true, config: fallbackConfig, policy: fallbackPolicy }, { headers: { 'Cache-Control': 'no-store' } });
     } catch {
-      return NextResponse.json({ success: true, config: DEFAULT_FEATURE_CONFIG, policy: { lowQuotaMode: false } }, { headers: { 'Cache-Control': 'no-store' } });
+      return NextResponse.json({ success: true, config: DEFAULT_FEATURE_CONFIG, policy: { lowQuotaMode: bundledBudgets?.policy?.lowQuotaMode === true } }, { headers: { 'Cache-Control': 'no-store' } });
     }
   }
 }
