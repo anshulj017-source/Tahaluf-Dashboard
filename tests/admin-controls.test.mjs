@@ -1818,6 +1818,44 @@ test('sheet refresh validates Actuals once, stores findings and forwards all cat
   assert.ok(observed.at(-1).issues.every(issue => issue.category !== 'dimensions'));
 });
 
+test('sheets route serves stale snapshot immediately with background revalidation instead of blocking startup', async () => {
+  const staleCsv = `${Array.from({ length: 5 }, (_, i) => `Date,Event Name DB,Channel,Cost\n2026-12-01,SMLC 26,Meta,${i + 1}`).join('\n')}`;
+  const freshCsv = `${Array.from({ length: 5 }, (_, i) => `Date,Event Name DB,Channel,Cost\n2026-12-02,SMLC 26,Meta,${i + 10}`).join('\n')}`;
+  let resolveSlowFetch;
+  let upstreamFetches = 0;
+
+  const route = await loadInstrumentedModule('../app/api/sheets/route.js', {
+    'next/server': { NextResponse: Response },
+    '../../../lib/sheetCache.mjs': {
+      getSheetCacheKey: url => url,
+      getSheetSnapshot: async () => ({ data: staleCsv, fetchedAt: new Date(Date.now() - 3600_000).toISOString() }),
+      summarizeSheetData: () => ({ rowCount: 5, eventColumn: 'Event Name DB', eventBreakdown: { 'SMLC 26': { rows: 5 } } }),
+      storeSheetSnapshot: async (_, _text, summary) => ({ ...summary, state: 'healthy', hasCachedData: true })
+    },
+    '../../../lib/eventsConfig.js': { getEventsConfig: async () => ({ events: [] }) },
+    '../../../lib/healthNotifications.mjs': { observeHealthSourceIssues: async () => {} },
+    '../../../lib/healthNotificationUtils.mjs': healthUtils,
+    '../../../lib/apiUsage.mjs': { observeApiRequest: () => {}, observeApiUsage: () => {}, withUsageScope: handler => handler, readMonitoringSettings: async () => ({ policy: { lowQuotaMode: true } }) },
+    '../../../lib/dimensionMonitoring.mjs': { getDimensionSettings: async () => ({}), summarizeDimensions: async () => null },
+    '../../../lib/dimensionStandards.mjs': dimensionRules
+  }, {
+    Response, Request, AbortController,
+    process: { env: { COMBINED_COUNTRY_CSV_URL: 'https://example.test?csv=1' } },
+    fetch: () => {
+      upstreamFetches++;
+      return new Promise(resolve => { resolveSlowFetch = resolve; });
+    }
+  });
+
+  const res = await route.GET(new Request('http://localhost/api/sheets?type=combined&gid=1526538255'));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-cache'), 'STALE-REVALIDATING');
+  assert.equal(await res.text(), staleCsv, 'Returns cached stale CSV immediately without waiting on slow upstream fetch');
+  assert.equal(upstreamFetches, 1, 'Starts background revalidation fetch');
+  resolveSlowFetch(new Response(freshCsv));
+  await new Promise(r => setTimeout(r, 20));
+});
+
 test('global switches filter cached category findings without hiding sheet availability issues', () => {
   const validation = dimensionRules.checkDimensionRows(d3.csvFormat([{ ...validDimensionRow(), Channel: 'bad' }]), dimensionContext());
   const source = {

@@ -1525,19 +1525,32 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated) return;
 
+    const fetchTextWithTimeout = async (url, timeoutMs = 25000) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.text();
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
     const fetchCsvSafe = async (url, retries = 1) => {
       try {
-        const rows = await d3.csv(url);
+        const text = await fetchTextWithTimeout(url, 25000);
+        const rows = text && text.trim().length > 0 ? d3.csvParse(text) : [];
         if (rows && rows.length > 0) return rows;
         if (retries > 0) {
-          await new Promise(r => setTimeout(r, 600));
-          return fetchCsvSafe(url + '&refresh=true', retries - 1);
+          await new Promise(r => setTimeout(r, 500));
+          return fetchCsvSafe(url, retries - 1);
         }
         return rows || [];
       } catch (err) {
         if (retries > 0) {
-          await new Promise(r => setTimeout(r, 600));
-          return fetchCsvSafe(url + '&refresh=true', retries - 1);
+          await new Promise(r => setTimeout(r, 500));
+          return fetchCsvSafe(url, retries - 1);
         }
         console.warn("Could not load sheet:", url, err);
         return [];
@@ -1602,12 +1615,21 @@ export default function App() {
       // 1. Fetch dynamic event configurations from Admin API
       let configuredEvents = [];
       try {
-        const eventsRes = await fetch('/api/admin/events?configOnly=true', { cache: 'no-store' });
-        if (eventsRes.ok) {
-          const eventsData = await eventsRes.json();
-          if (eventsData.config && Array.isArray(eventsData.config.events) && eventsData.config.events.length > 0) {
-            configuredEvents = eventsData.config.events;
+        const eventsController = new AbortController();
+        const eventsTimeout = setTimeout(() => eventsController.abort(), 12000);
+        try {
+          const eventsRes = await fetch('/api/admin/events?configOnly=true', {
+            cache: 'no-store',
+            signal: eventsController.signal
+          });
+          if (eventsRes.ok) {
+            const eventsData = await eventsRes.json();
+            if (eventsData.config && Array.isArray(eventsData.config.events) && eventsData.config.events.length > 0) {
+              configuredEvents = eventsData.config.events;
+            }
           }
+        } finally {
+          clearTimeout(eventsTimeout);
         }
       } catch (e) {
         console.warn('Could not load dynamic events config from API, using fallback:', e);
@@ -1661,9 +1683,14 @@ export default function App() {
 
       const trackStreamProgress = (name, kind) => {
         completedStreams++;
+        const remaining = Math.max(0, totalStreams - completedStreams);
         const pct = Math.min(90, Math.round(25 + (completedStreams / totalStreams) * 65));
         setLoadingProgress(pct);
-        setLoadingStatus(`Streaming ${name} ${kind}...`);
+        setLoadingStatus(
+          remaining > 0
+            ? `Loaded ${name} ${kind} · syncing ${remaining} remaining...`
+            : 'Finalizing live streams...'
+        );
       };
 
       setLoadingProgress(28);
@@ -1732,7 +1759,7 @@ export default function App() {
         .map(ev => {
           const url = BASE_URL + `&gid=${ev.plannedGid}` + (isForceRefresh ? '&refresh=true' : '');
           if (ev.plannedType === 'blackhat-text' || ev.id === 'black-hat') {
-            return d3.text(url).catch(() => '').then(text => {
+            return fetchTextWithTimeout(url, 25000).catch(() => '').then(text => {
               const targetPlannedName = ev.id === 'black-hat' ? 'Black Hat' : ev.name;
               trackStreamProgress(targetPlannedName, 'targets');
               const bhRows = parseBlackHatPlanned(text);

@@ -15,6 +15,7 @@ import { dimensionHealthForSource, applyHealthCheckSettings, eventHealthChecks }
 
 // In-memory cache for sheets: Map<url, { data: string, timestamp: number }>
 // TTL: 5 minutes fresh cache. If Google Sheets fails/times out, stale data is served as resilient fallback.
+export const maxDuration = 60;
 const sheetCache = new Map();
 const pendingFetches = new Map(); // Map<string, Promise<{ text: string, status: number, headers: Record<string, string> }>>
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -142,8 +143,18 @@ async function getSheet(request) {
     }
   }
 
+  const hasUsableCachedData = Boolean(
+    cached &&
+    cached.data &&
+    cached.data.trim().length > 50 &&
+    !cached.data.startsWith('Loading...') &&
+    !cached.data.startsWith('<!DOCTYPE') &&
+    !cached.data.startsWith('<html') &&
+    !getSpreadsheetFormulaError(cached.data)
+  );
+
   // Return fresh cached data immediately if not forcing refresh
-  if (!forceRefresh && cached && (now - cached.timestamp < effectiveTtl)) {
+  if (!forceRefresh && hasUsableCachedData && (now - cached.timestamp < effectiveTtl)) {
     return new NextResponse(cached.data, {
       status: 200,
       headers: {
@@ -157,16 +168,18 @@ async function getSheet(request) {
   }
 
   // Coalesce onto an in-flight request for the exact same URL to dedupe concurrent upstream fetches
-  if (!forceRefresh && pendingFetches.has(url)) {
+  if (!forceRefresh && !hasUsableCachedData && pendingFetches.has(url)) {
     try {
       const coalesced = await pendingFetches.get(url);
-      return new NextResponse(coalesced.text, {
-        status: coalesced.status,
-        headers: {
-          ...coalesced.headers,
-          'X-Cache': 'HIT-COALESCED'
-        }
-      });
+      if (coalesced && typeof coalesced.status === 'number') {
+        return new NextResponse(coalesced.text, {
+          status: coalesced.status,
+          headers: {
+            ...coalesced.headers,
+            'X-Cache': 'HIT-COALESCED'
+          }
+        });
+      }
     } catch (e) {
       // If the coalesced in-flight fetch failed, proceed with our own attempt
     }
@@ -209,20 +222,24 @@ async function getSheet(request) {
       await observeApiRequest();
       await observeApiUsage('sheets');
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s timeout for large sheets (up to 13MB)
+      const timeoutId = setTimeout(() => controller.abort(), 20000); // 20s timeout covering headers + body stream
+      let response;
+      let text = '';
+      try {
+        response = await fetch(url, { 
+          cache: 'no-store', 
+          redirect: 'follow',
+          signal: controller.signal 
+        });
 
-      let response = await fetch(url, { 
-        cache: 'no-store', 
-        redirect: 'follow',
-        signal: controller.signal 
-      });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        return await serveFallbackOrEmpty(`Google Sheets returned HTTP status ${response.status}`);
+        if (!response.ok) {
+          return await serveFallbackOrEmpty(`Google Sheets returned HTTP status ${response.status}`);
+        }
+        
+        text = await response.text();
+      } finally {
+        clearTimeout(timeoutId);
       }
-      
-      let text = await response.text();
 
       if (text.startsWith('<!DOCTYPE') || text.startsWith('<html')) {
         return await serveFallbackOrEmpty('Google Sheets returned HTML instead of CSV');
@@ -238,15 +255,18 @@ async function getSheet(request) {
         await observeApiUsage('sheets');
         const retryController = new AbortController();
         const retryTimeout = setTimeout(() => retryController.abort(), 10000);
-        response = await fetch(url, { 
-          cache: 'no-store', 
-          redirect: 'follow',
-          signal: retryController.signal 
-        });
-        clearTimeout(retryTimeout);
+        try {
+          response = await fetch(url, { 
+            cache: 'no-store', 
+            redirect: 'follow',
+            signal: retryController.signal 
+          });
 
-        if (response.ok) {
-          text = await response.text();
+          if (response.ok) {
+            text = await response.text();
+          }
+        } finally {
+          clearTimeout(retryTimeout);
         }
         const retryFormulaError = getSpreadsheetFormulaError(text);
         if (!response.ok || text.startsWith('<!DOCTYPE') || text.startsWith('<html') || text.startsWith('Loading...') || retryFormulaError) {
@@ -328,6 +348,25 @@ async function getSheet(request) {
       return await serveFallbackOrEmpty(`Error fetching sheet: ${error.message || error}`);
     }
   };
+
+  // Stale-While-Revalidate: when stale cached CSV exists and user did not explicitly force refresh,
+  // serve cached CSV immediately (<50ms/warm Firestore) and refresh in the background so large sheets never hang startup.
+  if (!forceRefresh && hasUsableCachedData) {
+    if (!pendingFetches.has(url)) {
+      const bgPromise = executeFetch().catch(() => null).finally(() => pendingFetches.delete(url));
+      pendingFetches.set(url, bgPromise);
+    }
+    return new NextResponse(cached.data, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv',
+        'Cache-Control': 'public, max-age=60, stale-while-revalidate=600',
+        'CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=1200',
+        'Vercel-CDN-Cache-Control': 'public, s-maxage=300, stale-while-revalidate=1200',
+        'X-Cache': 'STALE-REVALIDATING'
+      }
+    });
+  }
 
   const inFlightPromise = executeFetch();
   pendingFetches.set(url, inFlightPromise);

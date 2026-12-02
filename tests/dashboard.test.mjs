@@ -1824,6 +1824,10 @@ function testEditionOverlapAndTransitionRules() {
     pageSrc.includes('Events Selected in Top Filter'),
     'app/page.jsx displays clear multi-event and All Events selection guidance in Weekly and Event views instead of defaulting to BIO 26'
   );
+  assert(
+    pageSrc.includes('fetchTextWithTimeout') && !pageSrc.includes("fetchCsvSafe(url + '&refresh=true'"),
+    'app/page.jsx guards sheet downloads with bounded timeouts and avoids forcing cache-bypassing refresh on auto-retry'
+  );
 }
 
 // -------------------------------------------------------------
