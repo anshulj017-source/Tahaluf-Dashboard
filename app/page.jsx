@@ -90,7 +90,8 @@ const DEFAULT_EVENT_LAUNCH_DATES = {
   'BIO': '2026-12-14',
   'CPHI 26': '2026-12-14',
   'CPHI': '2026-12-14',
-  'LEAP EAST 26': '2026-07-01'
+  'LEAP EAST 26': '2026-07-01',
+  'LEAP EAST 27': '2027-07-01'
 };
 
 // --- HELPERS ---
@@ -1595,7 +1596,8 @@ export default function App() {
           { id: 'idws-26', name: 'IDWS 26', sourceName: 'IDWS 26', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1121987876', startDate: '2026-06-01', launchDate: '2026-12-14' },
           { id: 'bio-cphi-main', name: 'BIO 26 & CPHI 26', sourceName: 'BIO / CPHI', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1728688512', dateFilterMode: 'year-2026', launchDate: '2026-12-14' },
           { id: 'cphi-li', name: 'CPHI 26 (LinkedIn)', sourceName: 'CPHI 26', portfolio: 'P3', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '208497314', dateFilterMode: 'year-2026', launchDate: '2026-12-14' },
-          { id: 'leap-east-26', name: 'Leap East 26', sourceName: 'Leap East 26', portfolio: 'P1', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1617019591', launchDate: '2026-07-01', isClosed: true, datesLocked: true, nextLaunchDate: '', nextEditionStartDate: '' }
+          { id: 'leap-east-26', name: 'Leap East 26', sourceName: 'Leap East 26', portfolio: 'P1', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1617019591', endDate: '2026-11-26', launchDate: '2026-07-01', isClosed: true, datesLocked: true, nextLaunchDate: '', nextEditionStartDate: '' },
+          { id: 'leap-east-27', name: 'LEAP EAST 27', sourceName: 'Leap East 26', portfolio: 'P1', business: 'B2B', enabled: true, status: 'active', visibility: 'public', sheetType: 'combined', gid: '1617019591', startDate: '2026-11-27', dateFilterMode: 'min-date', launchDate: '2027-07-01', forceEventName: true }
         ];
       }
 

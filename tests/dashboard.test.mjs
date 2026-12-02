@@ -1653,7 +1653,9 @@ function testDailyDateGapFilling() {
   assert(marketSrc.includes('expandContiguousYmdDates'), 'app/MarketView.jsx wires expandContiguousYmdDates for Market daily chart');
   assert(customSrc.includes('buildContiguousDailySeries'), 'app/CustomView.jsx wires buildContiguousDailySeries for Custom View daily chart');
   assert(pageSrc.includes('hasSharedGidStartDate') && pageSrc.includes('forceEventName'), 'app/page.jsx supports forceEventName & automatic shared-GID edition isolation');
-  assert(eventsAdminSrc.includes('forceEventName'), 'app/components/EventsAdmin.jsx exposes forceEventName toggle and resets cycle fields on duplicate');
+  assert(pageSrc.includes("'LEAP EAST 27': '2027-07-01'"), 'app/page.jsx fallback maps LEAP EAST 27 launchDate cleanly');
+  assert(eventsAdminSrc.includes('forceEventName') && eventsAdminSrc.includes('successorByEventId'), 'app/components/EventsAdmin.jsx exposes forceEventName toggle and linked Next Edition badge');
+  assert(eventsAdminSrc.includes('/api/admin/events?eventsOnly=true'), 'app/components/EventsAdmin.jsx uses fast eventsOnly path without blocking sheet hydration');
 }
 
 function testEditionOverlapAndTransitionRules() {

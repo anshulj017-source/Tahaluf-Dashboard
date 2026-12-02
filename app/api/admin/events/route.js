@@ -82,20 +82,21 @@ function getEventDataStats(source, health) {
     }
   }
 
+  const forceSheetFallback = Boolean(source.forceEventName && source.kind === 'Actuals' && eventMatches.length === 0 && (health.rowCount || 0) > 0);
   return {
     eventDataStatus: source.kind !== 'Actuals'
       ? ((health.rowCount > 0 || health.hasCachedData) ? 'present' : 'missing')
       : !health.eventColumn
         ? (health.rowCount > 0 ? (eventRows > 0 ? 'present' : 'unverified') : 'missing')
-        : eventRows > 0 ? 'present' : 'missing',
-    eventRows: source.kind !== 'Actuals' ? (eventRows > 0 ? eventRows : (health.rowCount || 0)) : eventRows,
+        : (eventRows > 0 || forceSheetFallback) ? 'present' : 'missing',
+    eventRows: source.kind !== 'Actuals' ? (eventRows > 0 ? eventRows : (health.rowCount || 0)) : (forceSheetFallback ? (health.rowCount || 0) : eventRows),
     totalRows: health.rowCount || 0,
     firstDataDate: source.kind !== 'Actuals'
       ? health.firstDate || null
-      : dates[0] || (eventMatches.length === 0 && !health.eventColumn ? health.firstDate || null : null),
+      : dates[0] || (forceSheetFallback || (eventMatches.length === 0 && !health.eventColumn) ? health.firstDate || null : null),
     lastDataDate: source.kind !== 'Actuals'
       ? health.lastDate || null
-      : dates.at(-1) || (eventMatches.length === 0 && !health.eventColumn ? health.lastDate || null : null),
+      : dates.at(-1) || (forceSheetFallback || (eventMatches.length === 0 && !health.eventColumn) ? health.lastDate || null : null),
     eventNames: eventMatches.map(([name]) => name),
     channelMetrics24h: eventChannelMetrics,
     metricBaselines: eventBaselines,
@@ -107,10 +108,34 @@ function getEventDataStats(source, health) {
 
 async function getEvents(request) {
   try {
-    const inspectOnly = request && new URL(request.url).searchParams.get('inspectOnly') === 'true';
-    if (request && new URL(request.url).searchParams.get('configOnly') === 'true') {
+    const searchParams = request ? new URL(request.url).searchParams : null;
+    const inspectOnly = searchParams?.get('inspectOnly') === 'true';
+    const eventsOnly = searchParams?.get('eventsOnly') === 'true';
+    if (searchParams?.get('configOnly') === 'true') {
       const config = await getEventsConfig();
       return NextResponse.json({ success: true, config }, {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Expires': '0',
+          'Surrogate-Control': 'no-store'
+        }
+      });
+    }
+    if (eventsOnly) {
+      const [config, history, checkSettings] = await Promise.all([
+        getEventsConfig(),
+        getEventsHistory(),
+        getDimensionSettings().catch(() => ({}))
+      ]);
+      const effectiveEventStatuses = mergeClosedEventsIntoActivityStatuses(config?.events || [], checkSettings?.eventStatuses || {});
+      return NextResponse.json({
+        success: true,
+        config,
+        history,
+        eventStatuses: effectiveEventStatuses,
+        defaults: DEFAULT_EVENTS
+      }, {
         headers: {
           'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
           'Pragma': 'no-cache',
@@ -271,34 +296,40 @@ async function validateSaveAndSyncEvents(candidateEvents, description, author, a
   const result = await saveEventsConfig(reconciledEvents, fullDescription, author, actionType);
 
   // Sync Closed / Reopened edition state bidirectionally with Health Audit eventStatuses
+  // Only query/mutate Health Audit settings when an edition's ended state actually changed
   try {
-    const dimModule = await import('../../../../lib/dimensionMonitoring.mjs');
-    if (typeof dimModule?.saveEventActivityStatus === 'function') {
-      const currentDim = typeof dimModule.getDimensionSettings === 'function'
-        ? await dimModule.getDimensionSettings().catch(() => ({}))
-        : {};
-      for (const ev of reconciledEvents) {
-        const prev = existingById.get(ev.id);
-        const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
-        const wasEnded = Boolean(prev?.isClosed && !prev?.nextLaunchDate);
-        if (shouldBeEnded === wasEnded) continue;
-        for (const healthId of getHealthEventIdsForConfigId(ev.id)) {
-          const existingAuditStatus = currentDim?.eventStatuses?.[healthId]?.status;
-          if (shouldBeEnded && existingAuditStatus !== 'ended') {
-            await dimModule.saveEventActivityStatus({
-              eventId: healthId,
-              status: 'ended',
-              lastDataDate: ev.launchDate || null,
-              eventRows: 0,
-              sourceObservations: [],
-              author
-            });
-          } else if (!shouldBeEnded && existingAuditStatus === 'ended') {
-            await dimModule.saveEventActivityStatus({
-              eventId: healthId,
-              status: 'active',
-              author
-            });
+    const endedTransitions = reconciledEvents.filter(ev => {
+      const prev = existingById.get(ev.id);
+      const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
+      const wasEnded = Boolean(prev?.isClosed && !prev?.nextLaunchDate);
+      return shouldBeEnded !== wasEnded;
+    });
+    if (endedTransitions.length > 0) {
+      const dimModule = await import('../../../../lib/dimensionMonitoring.mjs');
+      if (typeof dimModule?.saveEventActivityStatus === 'function') {
+        const currentDim = typeof dimModule.getDimensionSettings === 'function'
+          ? await dimModule.getDimensionSettings().catch(() => ({}))
+          : {};
+        for (const ev of endedTransitions) {
+          const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
+          for (const healthId of getHealthEventIdsForConfigId(ev.id)) {
+            const existingAuditStatus = currentDim?.eventStatuses?.[healthId]?.status;
+            if (shouldBeEnded && existingAuditStatus !== 'ended') {
+              await dimModule.saveEventActivityStatus({
+                eventId: healthId,
+                status: 'ended',
+                lastDataDate: ev.launchDate || null,
+                eventRows: 0,
+                sourceObservations: [],
+                author
+              });
+            } else if (!shouldBeEnded && existingAuditStatus === 'ended') {
+              await dimModule.saveEventActivityStatus({
+                eventId: healthId,
+                status: 'active',
+                author
+              });
+            }
           }
         }
       }

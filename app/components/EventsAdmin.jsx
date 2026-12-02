@@ -59,12 +59,15 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
   const [quickEndDate, setQuickEndDate] = useState('');
   useAdminDirtyGuard('events', Boolean(editingEvent || dateModalEvent));
 
-  // Fetch events config and version history
+  // Fetch events config and version history (lightweight metadata path; skips slow sheet hydration)
   const fetchConfig = async (isBackground = false) => {
     if (!isBackground) setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/admin/events', { cache: 'no-store' });
+      const res = await fetch('/api/admin/events?eventsOnly=true', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000)
+      });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Failed to fetch events configuration');
@@ -375,6 +378,7 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       const res = await fetch('/api/admin/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(20000),
         body: JSON.stringify({
           action: 'save',
           events: updatedEventsList,
@@ -454,10 +458,12 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
   // 4c. Promote Event from Staging (Admin Only) to Live (Public Active)
   const handlePromoteEvent = async (event) => {
     setSaving(true);
+    setError(null);
     try {
       const res = await fetch('/api/admin/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(20000),
         body: JSON.stringify({
           action: 'promote',
           eventId: event.id,
@@ -471,7 +477,8 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       showNotification(`🚀 "${event.name}" is now live and visible to all dashboard users!`);
     } catch (err) {
       console.error(err);
-      setError(`Error promoting event: ${err.message}`);
+      setConfirmPromoteEvent(null);
+      setError(`Error promoting event: ${err.name === 'TimeoutError' ? 'Server request timed out. Please retry.' : err.message}`);
     } finally {
       setSaving(false);
     }
@@ -647,6 +654,31 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
     );
     return reconcileAndValidateEvents(previewList, { autoResolveTransitions: false });
   }, [dateModalEvent, quickStartDate, quickEndDate, events]);
+
+  // Identify linked successor edition sharing the same GID so closed editions show Next Edition accurately
+  const successorByEventId = useMemo(() => {
+    const map = {};
+    const byGid = new Map();
+    for (const ev of events) {
+      const g = String(ev?.gid || '').trim();
+      if (!g || ev.enabled === false || ev.status === 'inactive') continue;
+      if (!byGid.has(g)) byGid.set(g, []);
+      byGid.get(g).push(ev);
+    }
+    for (const group of byGid.values()) {
+      if (group.length < 2) continue;
+      const sorted = [...group].sort((a, b) => {
+        const anchorA = a.launchDate || a.endDate || a.startDate || '9999-12-31';
+        const anchorB = b.launchDate || b.endDate || b.startDate || '9999-12-31';
+        if (anchorA !== anchorB) return anchorA.localeCompare(anchorB);
+        return (a.startDate || '0000-01-01').localeCompare(b.startDate || '0000-01-01');
+      });
+      for (let i = 0; i < sorted.length - 1; i++) {
+        map[sorted[i].id] = sorted[i + 1];
+      }
+    }
+    return map;
+  }, [events]);
 
   // Filtered Events
   const filteredEvents = useMemo(() => {
@@ -1023,6 +1055,11 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           CLOSED EDITION
                         </span>
                       )}
+                      {event.forceEventName && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#14a6d9]/15 text-[#14a6d9] border border-[#14a6d9]/35">
+                          NAME OVERRIDE
+                        </span>
+                      )}
                       {auditEventStatuses?.[event.id]?.status === 'paused' && (
                         <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/15 text-amber-200 border border-amber-400/35 inline-flex items-center gap-1">
                           AUDIT: PAUSED
@@ -1110,16 +1147,21 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                       )}
                       <span>{event.launchDate || 'TBD'}</span>
                     </div>
-                    {event.isClosed && (
-                      <div className={`text-[10px] mt-1 flex items-center gap-1 font-medium ${event.nextLaunchDate ? 'text-emerald-400' : 'text-amber-300'}`}>
-                        <Calendar className="w-2.5 h-2.5" />
-                        <span>
-                          {event.nextLaunchDate
-                            ? `Next: ${event.nextLaunchDate}${event.nextEditionStartDate ? ` (from ${event.nextEditionStartDate})` : ''}`
-                            : 'Next Edition Date: Pending'}
-                        </span>
-                      </div>
-                    )}
+                    {event.isClosed && (() => {
+                      const successor = successorByEventId[event.id];
+                      const nextLabel = event.nextLaunchDate
+                        ? `Next: ${event.nextLaunchDate}${event.nextEditionStartDate ? ` (from ${event.nextEditionStartDate})` : ''}`
+                        : successor
+                          ? `Next: ${successor.name}${successor.launchDate ? ` (${successor.launchDate})` : ''}`
+                          : 'Next Edition Date: Pending';
+                      const hasNext = Boolean(event.nextLaunchDate || successor);
+                      return (
+                        <div className={`text-[10px] mt-1 flex items-center gap-1 font-medium ${hasNext ? 'text-emerald-400' : 'text-amber-300'}`}>
+                          <Calendar className="w-2.5 h-2.5" />
+                          <span>{nextLabel}</span>
+                        </div>
+                      );
+                    })()}
                     {event.autoPublishDate && (
                       <div className="text-[10px] text-amber-400 mt-1 flex items-center gap-1 font-medium">
                         <Calendar className="w-2.5 h-2.5" />
