@@ -8,6 +8,7 @@ import {
   Shield, Lock, Unlock, Eye, EyeOff, User, Code, Sliders
 } from 'lucide-react';
 import { AdminDialog, useAdminDirtyGuard } from './AdminUI';
+import { reconcileAndValidateEvents } from '../../lib/eventEditionRules.mjs';
 
 export default function EventsAdmin({ currentUserEmail = '', initialEvents = [], onEventsSaved, syncTick = 0 }) {
   const currentAuthor = currentUserEmail || (typeof window !== 'undefined' ? localStorage.getItem('tahaluf_cached_email') : '') || 'System Administrator';
@@ -209,6 +210,7 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       closedAt: event.closedAt || '',
       nextLaunchDate: event.nextLaunchDate || '',
       nextEditionStartDate: event.nextEditionStartDate || '',
+      forceEventName: Boolean(event.forceEventName),
       eventType: event.eventType || 'Exhibition',
       description: event.description || '',
       channelFilters: {
@@ -254,6 +256,7 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       closedAt: '',
       nextLaunchDate: '',
       nextEditionStartDate: '',
+      forceEventName: false,
       eventType: 'Exhibition',
       description: '',
       channelFilters: { meta: true, google: true, linkedin: true, tiktok: true, x: true },
@@ -318,6 +321,24 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       return;
     }
 
+    const candidateStatus = targetEventObj.status || (targetEventObj.enabled ? 'active' : 'inactive');
+    const candidateClean = {
+      ...targetEventObj,
+      status: candidateStatus,
+      visibility: candidateStatus === 'admin_only' ? 'admin_only' : 'public',
+      enabled: candidateStatus !== 'inactive',
+      id: targetEventObj.id?.trim() || targetEventObj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+      sourceName: targetEventObj.sourceName?.trim() || targetEventObj.name.trim()
+    };
+    const previewList = isAddingNew
+      ? [...events, candidateClean]
+      : events.map(ev => ev.id === (originalEventId || candidateClean.id) ? candidateClean : ev);
+    const saveCheck = reconcileAndValidateEvents(previewList, { autoResolveTransitions: true });
+    if (!saveCheck.valid) {
+      setError(saveCheck.errors[0]);
+      return;
+    }
+
     setSaving(true);
     const isNew = isAddingNew;
     let updatedEventsList;
@@ -367,7 +388,10 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       setEditingEvent(null);
       setOriginalEventId(null);
       setIsAddingNew(false);
-      showNotification(`${cleanEventObj.name} successfully ${isNew ? 'added' : 'updated'}`);
+      const adjNote = Array.isArray(data.adjustments) && data.adjustments.length > 0
+        ? ` (${data.adjustments.join(' ')})`
+        : '';
+      showNotification(`${cleanEventObj.name} successfully ${isNew ? 'added' : 'updated'}${adjNote}`);
     } catch (err) {
       console.error(err);
       setError(`Error saving event: ${err.message}`);
@@ -569,10 +593,18 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
       ...event,
       id: `${event.id}-copy`,
       name: `${event.name} (Copy)`,
+      sourceName: event.sourceName || event.name,
       description: `Copy of ${event.name}`,
       status: 'admin_only',
       visibility: 'admin_only',
       enabled: true,
+      isClosed: false,
+      datesLocked: false,
+      closedAt: '',
+      nextLaunchDate: '',
+      nextEditionStartDate: '',
+      endDate: '',
+      forceEventName: event.forceEventName ?? Boolean(event.gid),
       channelFilters: {
         meta: event.channelFilters?.meta ?? true,
         google: event.channelFilters?.google ?? true,
@@ -588,6 +620,33 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
     setJsonConfigText(JSON.stringify(dupe, null, 2));
     setJsonConfigError(null);
   };
+
+  // Live overlap & edition transition preview inside Full Editor & Quick Date Modal
+  const editingValidation = useMemo(() => {
+    if (!editingEvent) return { valid: true, errors: [], warnings: [], adjustments: [] };
+    const finalStatus = editingEvent.status || (editingEvent.enabled ? 'active' : 'inactive');
+    const cleanCandidate = {
+      ...editingEvent,
+      status: finalStatus,
+      visibility: finalStatus === 'admin_only' ? 'admin_only' : 'public',
+      enabled: finalStatus !== 'inactive',
+      name: editingEvent.name || 'New Event',
+      id: editingEvent.id?.trim() || (editingEvent.name || 'new-event').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+      sourceName: editingEvent.sourceName?.trim() || (editingEvent.name || 'New Event').trim()
+    };
+    const previewList = isAddingNew
+      ? [...events, cleanCandidate]
+      : events.map(ev => ev.id === (originalEventId || cleanCandidate.id) ? cleanCandidate : ev);
+    return reconcileAndValidateEvents(previewList, { autoResolveTransitions: false });
+  }, [editingEvent, events, isAddingNew, originalEventId]);
+
+  const quickDateValidation = useMemo(() => {
+    if (!dateModalEvent) return { valid: true, errors: [], warnings: [] };
+    const previewList = events.map(ev =>
+      ev.id === dateModalEvent.id ? { ...ev, startDate: quickStartDate, endDate: quickEndDate } : ev
+    );
+    return reconcileAndValidateEvents(previewList, { autoResolveTransitions: false });
+  }, [dateModalEvent, quickStartDate, quickEndDate, events]);
 
   // Filtered Events
   const filteredEvents = useMemo(() => {
@@ -1374,6 +1433,26 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                           <option value="blackhat-text">Black Hat Text (Special Custom Header)</option>
                         </select>
                       </div>
+
+                      {/* Force Event Name Override */}
+                      <div className="sm:col-span-2">
+                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#041628] border border-gray-600/50 cursor-pointer hover:border-[#14a6d9]/50 transition-colors">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingEvent.forceEventName)}
+                            onChange={(e) => setEditingEvent({ ...editingEvent, forceEventName: e.target.checked })}
+                            className="mt-0.5 rounded accent-[#cedc28]"
+                          />
+                          <div>
+                            <span className="text-xs font-bold text-white block">
+                              Use Event Name instead of Sheet &quot;Event Name DB&quot; column
+                            </span>
+                            <span className="text-[10px] text-gray-400 block mt-0.5">
+                              Enable when slicing multiple editions (e.g. Leap East 26 and Leap East 27) by date range from the same sheet GID.
+                            </span>
+                          </div>
+                        </label>
+                      </div>
                     </div>
                   </div>
 
@@ -1888,6 +1967,34 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                 </div>
               )}
 
+              {/* Live Overlap & Edition Transition Diagnostics */}
+              {editingEvent && (editingValidation.errors.length > 0 || editingValidation.warnings.length > 0) && (
+                <div className="px-5 pb-3 space-y-2">
+                  {editingValidation.errors.length > 0 && (
+                    <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs space-y-1">
+                      <div className="font-bold flex items-center gap-1.5 text-red-300">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>Date / Edition Conflict Detected</span>
+                      </div>
+                      {editingValidation.errors.map((err, idx) => (
+                        <div key={idx} className="pl-5 text-[11px]">{err}</div>
+                      ))}
+                    </div>
+                  )}
+                  {editingValidation.warnings.length > 0 && (
+                    <div className="p-3 rounded-xl bg-[#14a6d9]/10 border border-[#14a6d9]/40 text-sky-100 text-xs space-y-1">
+                      <div className="font-bold flex items-center gap-1.5 text-[#14a6d9]">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>Automatic Edition Handoff &amp; Post-Event Check</span>
+                      </div>
+                      {editingValidation.warnings.map((warn, idx) => (
+                        <div key={idx} className="pl-5 text-[11px] text-gray-200">{warn}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Modal Footer */}
               <div className="p-4 border-t border-gray-700/50 flex items-center justify-between bg-[#041628]/40">
                 <span className="text-[10px] text-gray-400 font-mono">
@@ -1903,8 +2010,8 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                   </button>
                   <button
                     type="submit"
-                    disabled={saving}
-                    className="px-5 py-2 bg-[#cedc28] hover:bg-[#cedc28]/90 text-[#1a302e] rounded-xl text-xs font-extrabold uppercase tracking-wider shadow-lg disabled:opacity-50 flex items-center gap-2 transition-all"
+                    disabled={saving || !editingValidation.valid}
+                    className="px-5 py-2 bg-[#cedc28] hover:bg-[#cedc28]/90 text-[#1a302e] rounded-xl text-xs font-extrabold uppercase tracking-wider shadow-lg disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 transition-all"
                   >
                     <Save className="w-4 h-4" />
                     {saving ? 'Saving...' : 'Save Configuration'}
@@ -1996,6 +2103,17 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
               )}
             </div>
 
+            {(quickDateValidation.errors.length > 0 || quickDateValidation.warnings.length > 0) && (
+              <div className="mt-3 space-y-1.5 text-[11px]">
+                {quickDateValidation.errors.map((err, idx) => (
+                  <div key={idx} className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200">{err}</div>
+                ))}
+                {quickDateValidation.warnings.map((w, idx) => (
+                  <div key={idx} className="p-2.5 rounded-xl bg-[#14a6d9]/10 border border-[#14a6d9]/40 text-sky-100">{w}</div>
+                ))}
+              </div>
+            )}
+
             <div className="mt-5 pt-3 border-t border-gray-700/50 flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
                 type="button"
@@ -2019,7 +2137,7 @@ export default function EventsAdmin({ currentUserEmail = '', initialEvents = [],
                 </button>
                 <button
                   onClick={handleSaveQuickDate}
-                  disabled={saving || Boolean(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false)}
+                  disabled={saving || !quickDateValidation.valid || Boolean(dateModalEvent.isClosed && dateModalEvent.datesLocked !== false)}
                   className="px-4 py-1.5 bg-[#14a6d9] hover:bg-[#14a6d9]/90 text-white rounded-xl text-xs font-bold uppercase shadow-lg flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Save className="w-3.5 h-3.5" />

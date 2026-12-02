@@ -7,6 +7,7 @@ import * as d3 from 'd3';
 import { Filter, Download, Activity, TrendingUp, BarChart3, Target, Calendar, Globe2, AlertCircle, Search, Check, ChevronDown, Zap, TableProperties, Camera } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, Legend, PieChart, Pie, Cell } from 'recharts';
 import html2canvas from 'html2canvas';
+import { buildContiguousDailySeries, formatYmdFromDate, formatYmdDisplay } from '../lib/dateSeries.mjs';
 
 const COLORS = ['#74FA93', '#14a6d9', '#cedc28', '#00937b', '#eef7f5', '#cedc28', '#007542'];
 
@@ -225,20 +226,54 @@ export default function CustomView({ adData = [], exRate = 1, exSym = "$", forma
 
   // Dynamic Line Chart Data
   const dynamicChartData = useMemo(() => {
-      let grouped;
+      const m1Def = AVAILABLE_METRICS.find(m => m.key === chartMetric1);
+      const m2Def = AVAILABLE_METRICS.find(m => m.key === chartMetric2);
+      const m1Label = m1Def?.label || 'M1';
+      const m2Label = m2Def?.label || 'M2';
+
       if (chartDimX === 'date') {
-          grouped = d3.groups(filteredData, d => d.dateObj ? d3.timeFormat("%b %d")(d.dateObj) : 'Unknown');
-      } else {
-          grouped = d3.groups(filteredData, d => d[chartDimX] || 'Unknown');
+          const validRows = filteredData.filter(d => d.dateObj && !isNaN(d.dateObj.getTime()));
+          const grouped = d3.groups(validRows, d => formatYmdFromDate(d.dateObj));
+          const rowMap = new Map();
+          grouped.forEach(([ymd, vals]) => {
+              let m1Val = d3.sum(vals, d => d[chartMetric1] || 0);
+              if (chartMetric1 === 'cost') m1Val *= exRate;
+              if (['ctr', 'cpc', 'cpm', 'cpv', 'cpcv', 'cpa', 'cr'].includes(chartMetric1)) {
+                 if (chartMetric1 === 'ctr') m1Val = d3.sum(vals, d => d.impressions) > 0 ? (d3.sum(vals, d => d.clicks) / d3.sum(vals, d => d.impressions)) * 100 : 0;
+                 if (chartMetric1 === 'cpc') m1Val = d3.sum(vals, d => d.clicks) > 0 ? (d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.clicks) : 0;
+                 if (chartMetric1 === 'cpm') m1Val = d3.sum(vals, d => d.impressions) > 0 ? ((d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.impressions)) * 1000 : 0;
+                 if (chartMetric1 === 'cpa') m1Val = d3.sum(vals, d => d.purchases) > 0 ? (d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.purchases) : 0;
+                 if (chartMetric1 === 'cr') m1Val = d3.sum(vals, d => d.clicks) > 0 ? (d3.sum(vals, d => d.purchases) / d3.sum(vals, d => d.clicks)) * 100 : 0;
+              }
+              let m2Val = d3.sum(vals, d => d[chartMetric2] || 0);
+              if (chartMetric2 === 'cost') m2Val *= exRate;
+              if (['ctr', 'cpc', 'cpm', 'cpv', 'cpcv', 'cpa', 'cr'].includes(chartMetric2)) {
+                 if (chartMetric2 === 'ctr') m2Val = d3.sum(vals, d => d.impressions) > 0 ? (d3.sum(vals, d => d.clicks) / d3.sum(vals, d => d.impressions)) * 100 : 0;
+                 if (chartMetric2 === 'cpc') m2Val = d3.sum(vals, d => d.clicks) > 0 ? (d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.clicks) : 0;
+                 if (chartMetric2 === 'cpm') m2Val = d3.sum(vals, d => d.impressions) > 0 ? ((d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.impressions)) * 1000 : 0;
+                 if (chartMetric2 === 'cpa') m2Val = d3.sum(vals, d => d.purchases) > 0 ? (d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.purchases) : 0;
+                 if (chartMetric2 === 'cr') m2Val = d3.sum(vals, d => d.clicks) > 0 ? (d3.sum(vals, d => d.purchases) / d3.sum(vals, d => d.clicks)) * 100 : 0;
+              }
+              rowMap.set(ymd, {
+                dim: formatYmdDisplay(ymd),
+                sortDate: ymd,
+                [m1Label]: m1Val,
+                [m2Label]: m2Val
+              });
+          });
+          return buildContiguousDailySeries(rowMap, (ymd) => ({
+            dim: formatYmdDisplay(ymd),
+            sortDate: ymd,
+            [m1Label]: 0,
+            [m2Label]: 0
+          }));
       }
+
+      const grouped = d3.groups(filteredData, d => d[chartDimX] || 'Unknown');
       return grouped.map(([dim, vals]) => {
-          const m1Def = AVAILABLE_METRICS.find(m => m.key === chartMetric1);
-          const m2Def = AVAILABLE_METRICS.find(m => m.key === chartMetric2);
-          
           let m1Val = d3.sum(vals, d => d[chartMetric1] || 0);
           if (chartMetric1 === 'cost') m1Val *= exRate;
           if (['ctr', 'cpc', 'cpm', 'cpv', 'cpcv', 'cpa', 'cr'].includes(chartMetric1)) {
-             // For rates, this simple sum doesn't work perfectly, but for demonstration:
              if (chartMetric1 === 'ctr') m1Val = d3.sum(vals, d => d.impressions) > 0 ? (d3.sum(vals, d => d.clicks) / d3.sum(vals, d => d.impressions)) * 100 : 0;
              if (chartMetric1 === 'cpc') m1Val = d3.sum(vals, d => d.clicks) > 0 ? (d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.clicks) : 0;
              if (chartMetric1 === 'cpm') m1Val = d3.sum(vals, d => d.impressions) > 0 ? ((d3.sum(vals, d => d.cost) * exRate) / d3.sum(vals, d => d.impressions)) * 1000 : 0;
@@ -258,15 +293,11 @@ export default function CustomView({ adData = [], exRate = 1, exSym = "$", forma
 
           return {
               dim,
-              sortDate: chartDimX === 'date' ? (vals[0].dateObj || 0) : 0,
-              [m1Def?.label || 'M1']: m1Val,
-              [m2Def?.label || 'M2']: m2Val,
+              sortDate: 0,
+              [m1Label]: m1Val,
+              [m2Label]: m2Val,
           };
-      }).filter(d => d.dim !== 'Unknown').sort((a,b) => {
-         if (chartDimX === 'date') return a.sortDate - b.sortDate;
-         const m1Label = AVAILABLE_METRICS.find(m => m.key === chartMetric1)?.label || 'M1';
-         return b[m1Label] - a[m1Label];
-      });
+      }).filter(d => d.dim !== 'Unknown').sort((a,b) => b[m1Label] - a[m1Label]);
   }, [filteredData, chartDimX, chartMetric1, chartMetric2, exRate, AVAILABLE_METRICS]);
 
   // Dynamic Pie Chart Data

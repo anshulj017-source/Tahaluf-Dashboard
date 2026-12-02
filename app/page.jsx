@@ -34,6 +34,11 @@ import {
   doesWeekOverlapDateRange,
   assignCountdownWeeksAndTimelines
 } from '../lib/weekTimeline.mjs';
+import {
+  buildContiguousDailySeries,
+  formatYmdDisplay,
+  formatYmdFromDate,
+} from '../lib/dateSeries.mjs';
 import { 
   trackActivity, 
   trackCurrencyToggle, 
@@ -532,14 +537,28 @@ const MetricTrendChart = ({ data, dataKey, name, format, color }) => (
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 5, right: 5, left: -20, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-          <XAxis dataKey="key" stroke="#14a6d9" fontSize={8} minTickGap={15} />
+          <XAxis
+            dataKey="key"
+            stroke="#14a6d9"
+            fontSize={8}
+            minTickGap={15}
+            tickFormatter={(val) => /^\d{4}-\d{2}-\d{2}$/.test(String(val)) ? formatYmdDisplay(String(val)) : val}
+          />
           <YAxis stroke="#14a6d9" fontSize={9} tickFormatter={format} />
           <Tooltip
             contentStyle={{ backgroundColor: '#0a2442', borderColor: '#cedc2830', color: '#fff', borderRadius: '8px', fontSize: '10px' }}
             cursor={{ stroke: '#ffffff20' }}
+            labelFormatter={(val) => /^\d{4}-\d{2}-\d{2}$/.test(String(val)) ? formatYmdDisplay(String(val), { includeYear: true }) : val}
             formatter={(val) => [format ? format(val) : val, name]}
           />
-          <Line type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} dot={{ r: 1.5, fill: color, strokeWidth: 0 }} activeDot={{ r: 3, fill: color, strokeWidth: 0 }} />
+          <Line
+            type="monotone"
+            dataKey={dataKey}
+            stroke={color}
+            strokeWidth={2}
+            dot={Array.isArray(data) && data.length <= 45 ? { r: 1.5, fill: color, strokeWidth: 0 } : false}
+            activeDot={{ r: 3, fill: color, strokeWidth: 0 }}
+          />
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -1372,7 +1391,7 @@ export default function App() {
     router.push('/login');
   };
 
-  const parseRow = (row, sourceEventName = '', forcedPortfolio = null, fieldAliases = null, businessConfig = null) => {
+  const parseRow = (row, sourceEventName = '', forcedPortfolio = null, fieldAliases = null, businessConfig = null, forceEventName = false) => {
     const rawCost = parseMetric(
       (fieldAliases?.spend && row[fieldAliases.spend] !== undefined)
         ? row[fieldAliases.spend]
@@ -1383,14 +1402,16 @@ export default function App() {
       ? row[fieldAliases.date]
       : row['Date'];
 
-    let eventNameDB = (fieldAliases?.event && row[fieldAliases.event] !== undefined)
-      ? String(row[fieldAliases.event]).trim()
-      : ((row['Event Name DB'] || '').trim() || sourceEventName);
-    if (eventNameDB === 'SMLC') {
+    let eventNameDB = forceEventName
+      ? (String(sourceEventName || '').trim() || (row['Event Name DB'] || '').trim())
+      : ((fieldAliases?.event && row[fieldAliases.event] !== undefined)
+          ? String(row[fieldAliases.event]).trim()
+          : ((row['Event Name DB'] || '').trim() || sourceEventName));
+    if (!forceEventName && eventNameDB === 'SMLC') {
       eventNameDB = 'SMLC 26';
     }
     // Auto-resolve combined BIO / CPHI sheet rows when Event Name DB is empty or generic
-    if (!eventNameDB || eventNameDB === 'BIO / CPHI' || eventNameDB === 'Unknown') {
+    if (!forceEventName && (!eventNameDB || eventNameDB === 'BIO / CPHI' || eventNameDB === 'Unknown')) {
       const cName = (row['Campaign Name'] || row['Campaign name'] || row['Campaign DB'] || '').toUpperCase();
       if (cName.includes('CPHI')) eventNameDB = 'CPHI 26';
       else if (cName.includes('BIO')) eventNameDB = 'BIO 26';
@@ -1612,23 +1633,35 @@ export default function App() {
 
       const isForceRefresh = refreshTrigger > 0;
 
+      // Count active events per sheet GID so shared-sheet editions (e.g., Leap East 26 vs 27)
+      // resolve rows to their configured Event Name cleanly without overwriting each other.
+      const gidCounts = activeEvents.reduce((acc, item) => {
+        const g = String(item.gid || '').trim();
+        if (g) acc[g] = (acc[g] || 0) + 1;
+        return acc;
+      }, {});
+
       // Fetch actuals for active events
       const actualsPromises = activeEvents.map(ev => {
         const url = BASE_URL + (ev.gid ? `&gid=${ev.gid}` : '') + (isForceRefresh ? '&refresh=true' : '');
+        const evGid = String(ev.gid || '').trim();
+        const hasSharedGidStartDate = Boolean(evGid && gidCounts[evGid] > 1 && ev.id !== 'bio-cphi-main' && ev.startDate);
+        const shouldForceEventName = Boolean(ev.forceEventName || hasSharedGidStartDate);
+        const targetEventName = shouldForceEventName ? (ev.name || ev.sourceName) : (ev.sourceName || ev.name);
         return fetchCsvSafe(url).then(rawRows => {
           trackStreamProgress(ev.name, 'actuals');
           let rows = rawRows;
           if (ev.startDate) {
-            rows = rows.filter(r => r.Date && r.Date >= ev.startDate);
+            rows = rows.filter(r => r.Date && String(r.Date).trim() >= ev.startDate);
           }
           if (ev.endDate) {
-            rows = rows.filter(r => r.Date && r.Date <= ev.endDate);
+            rows = rows.filter(r => r.Date && String(r.Date).trim() <= ev.endDate);
           }
           if (ev.dateFilterMode === 'year-2026') {
-            rows = rows.filter(r => r.Date && r.Date.startsWith('2026'));
+            rows = rows.filter(r => r.Date && String(r.Date).trim().startsWith('2026'));
           }
           return rows
-            .map(r => parseRow(r, ev.sourceName || ev.name, ev.portfolio, ev.fieldAliases, ev.business))
+            .map(r => parseRow(r, targetEventName, ev.portfolio, ev.fieldAliases, ev.business, shouldForceEventName))
             .filter(isUsableAdRow);
         });
       });
@@ -1924,17 +1957,26 @@ export default function App() {
   // Daily spend chart data (for summary tab)
   const dailySpendData = useMemo(() => {
     const validData = filteredAdData.filter(d => d.dateObj && !isNaN(d.dateObj));
-    const formatKey = d3.timeFormat("%Y-%m-%d");
-    const formatDisplay = d3.timeFormat("%b %d");
-    const grouped = d3.groups(validData, d => formatKey(d.dateObj));
-    return grouped.map(([key, vals]) => ({
+    const grouped = d3.groups(validData, d => formatYmdFromDate(d.dateObj)).filter(([k]) => Boolean(k));
+    const rowMap = new Map(grouped.map(([key, vals]) => [
       key,
-      day: formatDisplay(vals[0].dateObj),
-      sortDate: vals[0].dateObj,
-      spend: d3.sum(vals, d => d.cost) * exRate,
-      impressions: d3.sum(vals, d => d.impressions),
-      clicks: d3.sum(vals, d => d.clicks),
-    })).sort((a, b) => a.sortDate - b.sortDate);
+      {
+        key,
+        day: formatYmdDisplay(key),
+        sortDate: vals[0].dateObj,
+        spend: d3.sum(vals, d => d.cost) * exRate,
+        impressions: d3.sum(vals, d => d.impressions),
+        clicks: d3.sum(vals, d => d.clicks),
+      }
+    ]));
+    return buildContiguousDailySeries(rowMap, (ymd, utcDate) => ({
+      key: ymd,
+      day: formatYmdDisplay(ymd),
+      sortDate: utcDate,
+      spend: 0,
+      impressions: 0,
+      clicks: 0,
+    }));
   }, [filteredAdData, exRate]);
 
   // Channel spend breakdown (for summary tab)
@@ -1964,17 +2006,24 @@ export default function App() {
 
   const dailyGaChartData = useMemo(() => {
     const validData = filteredGaData.filter(d => d.dateObj && !isNaN(d.dateObj));
-    const formatKey = d3.timeFormat("%Y-%m-%d");
-    const formatDisplay = d3.timeFormat("%b %d");
-    
-    const grouped = d3.groups(validData, d => formatKey(d.dateObj));
-    return grouped.map(([key, vals]) => ({
+    const grouped = d3.groups(validData, d => formatYmdFromDate(d.dateObj)).filter(([k]) => Boolean(k));
+    const rowMap = new Map(grouped.map(([key, vals]) => [
       key,
-      day: formatDisplay(vals[0].dateObj),
-      sortDate: vals[0].dateObj,
-      purchases: d3.sum(vals, d => d.purchases || 0),
-      tickets: d3.sum(vals, d => d.gaTickets || 0)
-    })).sort((a,b) => a.sortDate - b.sortDate);
+      {
+        key,
+        day: formatYmdDisplay(key),
+        sortDate: vals[0].dateObj,
+        purchases: d3.sum(vals, d => d.purchases || 0),
+        tickets: d3.sum(vals, d => d.gaTickets || 0)
+      }
+    ]));
+    return buildContiguousDailySeries(rowMap, (ymd, utcDate) => ({
+      key: ymd,
+      day: formatYmdDisplay(ymd),
+      sortDate: utcDate,
+      purchases: 0,
+      tickets: 0,
+    }));
   }, [filteredGaData]);
 
   const channelPerformance = useMemo(() => {
@@ -2231,9 +2280,10 @@ export default function App() {
             evData = evData.filter(d => d.weekDB !== UNSCHEDULED_WEEK_LABEL);
         }
         
-        const groupKey = currentTrendView === 'Daily' ? d => d.date : d => d.weekDB;
+        const getDailyYmd = (d) => (d.dateObj && !isNaN(d.dateObj)) ? formatYmdFromDate(d.dateObj) : String(d.date || '').trim();
+        const groupKey = currentTrendView === 'Daily' ? getDailyYmd : d => d.weekDB;
         const grouped = d3.groups(evData, groupKey).filter(([k]) => k && k !== 'Unknown');
-        const results = grouped.map(([key, vals]) => {
+        let results = grouped.map(([key, vals]) => {
           const spend = d3.sum(vals, d => d.cost) * exRate;
           const impressions = d3.sum(vals, d => d.impressions);
           const clicks = d3.sum(vals, d => d.clicks);
@@ -2245,6 +2295,22 @@ export default function App() {
           const cvr = clicks > 0 ? (purchases / clicks) * 100 : 0;
           return { key, spend, impressions, clicks, purchases, ctr, cpm, cpc, cpa, cvr };
         });
+
+        if (currentTrendView === 'Daily' && results.length > 0) {
+          const rowMap = new Map(results.map(r => [r.key, r]));
+          results = buildContiguousDailySeries(rowMap, (ymd) => ({
+            key: ymd,
+            spend: 0,
+            impressions: 0,
+            clicks: 0,
+            purchases: 0,
+            ctr: 0,
+            cpm: 0,
+            cpc: 0,
+            cpa: 0,
+            cvr: 0,
+          }));
+        }
 
         if (currentTrendView === 'Weekly' && results.length > 0 && !dateRange?.start && !dateRange?.end) {
           const evContext = selectedEvent || (keyField === 'eventNameDB' ? selection : null);

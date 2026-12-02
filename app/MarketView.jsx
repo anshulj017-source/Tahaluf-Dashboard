@@ -8,6 +8,7 @@ import * as d3 from 'd3';
 import { Eye, DollarSign, Activity, TrendingUp, BarChart3, Target, CheckCircle2, Globe2, MousePointer2, ChevronDown, Search, Check, Camera, Download, ShoppingCart, Zap } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, Legend } from 'recharts';
+import { expandContiguousYmdDates, formatYmdDisplay } from '../lib/dateSeries.mjs';
 
 const COLORS = ['#74FA93', '#cedc28', '#00937b', '#eef7f5', '#007542'];
 
@@ -257,10 +258,10 @@ export default function MarketView({ adData, gaData, exRate = 1, exSym = '$', fo
        return key;
     });
 
-    const sortedKeys = Array.from(dateMap.keys()).sort((a, b) => dateMap.get(a) - dateMap.get(b));
+    const sortedKeys = expandContiguousYmdDates(Array.from(dateMap.keys()));
 
     return sortedKeys.map(key => {
-      const displayDate = d3.timeFormat("%b %d")(dateMap.get(key));
+      const displayDate = formatYmdDisplay(key);
       const row = { date: displayDate };
       selectedMarkets.forEach(country => {
          let val = 0;

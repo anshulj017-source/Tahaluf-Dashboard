@@ -23,6 +23,7 @@ import {
   getHealthEventIdsForConfigId,
   mergeClosedEventsIntoActivityStatuses
 } from '../../../../lib/healthEventGroups.mjs';
+import { reconcileAndValidateEvents } from '../../../../lib/eventEditionRules.mjs';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -244,6 +245,79 @@ async function getEvents(request) {
   }
 }
 
+async function validateSaveAndSyncEvents(candidateEvents, description, author, actionType, existingEvents = []) {
+  const existingById = new Map((existingEvents || []).map(item => [item.id, item]));
+  const validation = reconcileAndValidateEvents(candidateEvents, {
+    autoResolveTransitions: true,
+    nowIso: new Date().toISOString()
+  });
+  if (!validation.valid) {
+    return {
+      ok: false,
+      response: NextResponse.json({
+        success: false,
+        error: validation.errors[0],
+        errors: validation.errors,
+        warnings: validation.warnings
+      }, { status: 400 })
+    };
+  }
+
+  const reconciledEvents = validation.events;
+  const fullDescription = validation.adjustments.length > 0
+    ? `${description} (${validation.adjustments.join(' ')})`
+    : description;
+
+  const result = await saveEventsConfig(reconciledEvents, fullDescription, author, actionType);
+
+  // Sync Closed / Reopened edition state bidirectionally with Health Audit eventStatuses
+  try {
+    const dimModule = await import('../../../../lib/dimensionMonitoring.mjs');
+    if (typeof dimModule?.saveEventActivityStatus === 'function') {
+      const currentDim = typeof dimModule.getDimensionSettings === 'function'
+        ? await dimModule.getDimensionSettings().catch(() => ({}))
+        : {};
+      for (const ev of reconciledEvents) {
+        const prev = existingById.get(ev.id);
+        const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
+        const wasEnded = Boolean(prev?.isClosed && !prev?.nextLaunchDate);
+        if (shouldBeEnded === wasEnded) continue;
+        for (const healthId of getHealthEventIdsForConfigId(ev.id)) {
+          const existingAuditStatus = currentDim?.eventStatuses?.[healthId]?.status;
+          if (shouldBeEnded && existingAuditStatus !== 'ended') {
+            await dimModule.saveEventActivityStatus({
+              eventId: healthId,
+              status: 'ended',
+              lastDataDate: ev.launchDate || null,
+              eventRows: 0,
+              sourceObservations: [],
+              author
+            });
+          } else if (!shouldBeEnded && existingAuditStatus === 'ended') {
+            await dimModule.saveEventActivityStatus({
+              eventId: healthId,
+              status: 'active',
+              author
+            });
+          }
+        }
+      }
+    }
+  } catch (syncError) {
+    console.warn('[EVENTS] Could not sync closed state to Health Audit:', syncError?.message || syncError);
+  }
+
+  return {
+    ok: true,
+    response: NextResponse.json({
+      success: true,
+      ...result,
+      adjustments: validation.adjustments,
+      warnings: validation.warnings
+    })
+  };
+}
+
 async function updateEvents(req) {
   try {
     const body = await req.json();
@@ -336,51 +410,20 @@ async function updateEvents(req) {
           nextEditionStartDate: (ev.nextEditionStartDate || '').trim()
         };
       });
+
       const actionType = description.toLowerCase().includes('added') 
         ? 'ADD_EVENT' 
         : description.toLowerCase().includes('removed') 
         ? 'DELETE_EVENT' 
         : 'EDIT_EVENT';
-      const result = await saveEventsConfig(sanitizedEvents, description, author, actionType);
-
-      // Sync Closed / Reopened edition state bidirectionally with Health Audit eventStatuses
-      try {
-        const dimModule = await import('../../../../lib/dimensionMonitoring.mjs');
-        if (typeof dimModule?.saveEventActivityStatus === 'function') {
-          const currentDim = typeof dimModule.getDimensionSettings === 'function'
-            ? await dimModule.getDimensionSettings().catch(() => ({}))
-            : {};
-          for (const ev of sanitizedEvents) {
-            const prev = existingById.get(ev.id);
-            const shouldBeEnded = Boolean(ev.isClosed && !ev.nextLaunchDate);
-            const wasEnded = Boolean(prev?.isClosed && !prev?.nextLaunchDate);
-            if (shouldBeEnded === wasEnded) continue;
-            for (const healthId of getHealthEventIdsForConfigId(ev.id)) {
-              const existingAuditStatus = currentDim?.eventStatuses?.[healthId]?.status;
-              if (shouldBeEnded && existingAuditStatus !== 'ended') {
-                await dimModule.saveEventActivityStatus({
-                  eventId: healthId,
-                  status: 'ended',
-                  lastDataDate: ev.launchDate || null,
-                  eventRows: 0,
-                  sourceObservations: [],
-                  author
-                });
-              } else if (!shouldBeEnded && existingAuditStatus === 'ended') {
-                await dimModule.saveEventActivityStatus({
-                  eventId: healthId,
-                  status: 'active',
-                  author
-                });
-              }
-            }
-          }
-        }
-      } catch (syncError) {
-        console.warn('[EVENTS] Could not sync closed state to Health Audit:', syncError?.message || syncError);
-      }
-
-      return NextResponse.json({ success: true, ...result });
+      const outcome = await validateSaveAndSyncEvents(
+        sanitizedEvents,
+        description,
+        author,
+        actionType,
+        existingConfig?.events || []
+      );
+      return outcome.response;
     }
 
     if (action === 'revert') {
@@ -408,8 +451,8 @@ async function updateEvents(req) {
       });
       const label = status === 'admin_only' ? 'Admin Only (Testing)' : status === 'active' ? 'Active (Public)' : 'Inactive';
       const desc = `Changed status of event "${eventId}" to ${label}`;
-      const result = await saveEventsConfig(updatedEvents, desc, author, 'STATUS_CHANGE');
-      return NextResponse.json({ success: true, ...result });
+      const outcome = await validateSaveAndSyncEvents(updatedEvents, desc, author, 'STATUS_CHANGE', current.events);
+      return outcome.response;
     }
 
     if (action === 'toggle') {
@@ -419,8 +462,8 @@ async function updateEvents(req) {
         ev.id === eventId ? { ...ev, enabled: Boolean(enabled) } : ev
       );
       const desc = `${enabled ? 'Enabled' : 'Disabled'} event "${eventId}"`;
-      const result = await saveEventsConfig(updatedEvents, desc, author, 'TOGGLE');
-      return NextResponse.json({ success: true, ...result });
+      const outcome = await validateSaveAndSyncEvents(updatedEvents, desc, author, 'TOGGLE', current.events);
+      return outcome.response;
     }
 
     if (action === 'update-dates') {
@@ -437,8 +480,8 @@ async function updateEvents(req) {
         ev.id === eventId ? { ...ev, startDate: startDate ?? ev.startDate, endDate: endDate ?? ev.endDate } : ev
       );
       const desc = `Updated date range for event "${eventId}": [${startDate || 'Start'} to ${endDate || 'End'}]`;
-      const result = await saveEventsConfig(updatedEvents, desc, author, 'DATE_RANGE');
-      return NextResponse.json({ success: true, ...result });
+      const outcome = await validateSaveAndSyncEvents(updatedEvents, desc, author, 'DATE_RANGE', current.events);
+      return outcome.response;
     }
 
     if (action === 'promote') {
@@ -452,8 +495,8 @@ async function updateEvents(req) {
         ev.id === eventId ? { ...ev, status: 'active', visibility: 'public', enabled: true } : ev
       );
       const desc = `Promoted event "${eventToPromote.name}" (${eventToPromote.portfolio}) from Admin Staging to Public Active`;
-      const result = await saveEventsConfig(updatedEvents, desc, author, 'PROMOTE_LIVE');
-      return NextResponse.json({ success: true, ...result });
+      const outcome = await validateSaveAndSyncEvents(updatedEvents, desc, author, 'PROMOTE_LIVE', current.events);
+      return outcome.response;
     }
 
     if (action === 'validate-sheet') {
@@ -543,8 +586,15 @@ async function updateEvents(req) {
       if (!importedConfig || !Array.isArray(importedConfig.events)) {
         return NextResponse.json({ success: false, error: 'Invalid imported config structure' }, { status: 400 });
       }
-      const result = await saveEventsConfig(importedConfig.events, 'Imported configuration from JSON file', author, 'IMPORT');
-      return NextResponse.json({ success: true, ...result });
+      const current = await getEventsConfig();
+      const outcome = await validateSaveAndSyncEvents(
+        importedConfig.events,
+        'Imported configuration from JSON file',
+        author,
+        'IMPORT',
+        current.events
+      );
+      return outcome.response;
     }
 
     return NextResponse.json({ success: false, error: `Unknown action: ${action}` }, { status: 400 });

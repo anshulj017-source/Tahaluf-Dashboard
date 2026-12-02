@@ -23,6 +23,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as healthTemplates from '../lib/healthEmailTemplates.mjs';
 import { summarizeSheetData, storeSheetSnapshot, getSheetCacheHealth } from '../lib/sheetCache.mjs';
 import * as healthEventGroups from '../lib/healthEventGroups.mjs';
+import * as eventEditionRules from '../lib/eventEditionRules.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -40,6 +41,7 @@ async function loadInstrumentedModule(relativePath, overrides = {}, globals = {}
       if (Object.hasOwn(overrides, name)) return overrides[name];
       if (name.endsWith('/firestoreCollections.mjs') || name === './firestoreCollections.mjs') return firestoreCollections;
       if (name.endsWith('/healthEventGroups.mjs') || name === './healthEventGroups.mjs') return healthEventGroups;
+      if (name.endsWith('/eventEditionRules.mjs') || name === './eventEditionRules.mjs') return eventEditionRules;
       return localRequire(name);
     },
     process, console, structuredClone, URL, setTimeout, clearTimeout, ...globals

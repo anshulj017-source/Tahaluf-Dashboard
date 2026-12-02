@@ -8,6 +8,7 @@ import * as d3 from 'd3';
 import { Eye, MousePointer2, Play, Activity, TrendingUp, BarChart3, Target, CheckCircle2, ChevronDown, Search, Check, Camera, Download, Zap } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, Legend } from 'recharts';
+import { expandContiguousYmdDates, formatYmdFromDate, formatYmdDisplay, parseYmdToUtc } from '../lib/dateSeries.mjs';
 
 const COLORS = ['#74FA93', '#cedc28', '#00937b', '#eef7f5', '#007542'];
 
@@ -172,34 +173,40 @@ export default function ChannelView({ adData, exRate = 1, exSym = '$', formatSho
     return channelStats.map(c => c.channel);
   }, [selectedChannels, channelStats]);
 
-  // 4. Month-by-month trend for the selected channels
+  // 4. Daily trend for the selected channels (with contiguous calendar gap-filling)
   const trendData = useMemo(() => {
     if (selectedChannelData.length === 0) return [];
-    
-    const grouped = d3.groups(selectedChannelData, d => {
-      if (!d.dateObj) return 'Unknown';
-      return d3.timeFormat("%b %d, %Y")(d.dateObj);
-    });
 
-    return grouped.map(([day, vals]) => {
-      const row = { day, sortDate: vals[0].dateObj || new Date(0) };
-      // Calculate metric for each active channel
+    const validRows = selectedChannelData.filter(d => d.dateObj && !isNaN(d.dateObj.getTime()));
+    if (validRows.length === 0) return [];
+
+    const grouped = new Map(d3.groups(validRows, d => formatYmdFromDate(d.dateObj)));
+    const allYmds = expandContiguousYmdDates(Array.from(grouped.keys()));
+
+    return allYmds.map(ymd => {
+      const vals = grouped.get(ymd) || [];
+      const row = {
+        day: formatYmdDisplay(ymd, { includeYear: true }),
+        sortDate: parseYmdToUtc(ymd) || new Date(0)
+      };
       activeChannels.forEach(ch => {
         const chVals = vals.filter(v => v.channel === ch);
         let val = 0;
-        if (trendMetric === 'spend') val = d3.sum(chVals, d => d.cost) * exRate;
-        else if (trendMetric === 'impressions') val = d3.sum(chVals, d => d.impressions);
-        else if (trendMetric === 'clicks') val = d3.sum(chVals, d => d.clicks);
-        else if (trendMetric === 'views') val = d3.sum(chVals, d => d.videoViews);
-        else if (trendMetric === 'purchases') val = d3.sum(chVals, d => d.purchases || 0);
-        else if (trendMetric === 'cpa') {
-          const p = d3.sum(chVals, d => d.purchases || 0);
-          val = p > 0 ? (d3.sum(chVals, d => d.cost) * exRate) / p : 0;
+        if (chVals.length > 0) {
+          if (trendMetric === 'spend') val = d3.sum(chVals, d => d.cost) * exRate;
+          else if (trendMetric === 'impressions') val = d3.sum(chVals, d => d.impressions);
+          else if (trendMetric === 'clicks') val = d3.sum(chVals, d => d.clicks);
+          else if (trendMetric === 'views') val = d3.sum(chVals, d => d.videoViews);
+          else if (trendMetric === 'purchases') val = d3.sum(chVals, d => d.purchases || 0);
+          else if (trendMetric === 'cpa') {
+            const p = d3.sum(chVals, d => d.purchases || 0);
+            val = p > 0 ? (d3.sum(chVals, d => d.cost) * exRate) / p : 0;
+          }
         }
         row[ch] = val;
       });
       return row;
-    }).sort((a, b) => a.sortDate - b.sortDate);
+    });
   }, [selectedChannelData, exRate, activeChannels, trendMetric]);
 
   // 5. Event breakdown (flattened)

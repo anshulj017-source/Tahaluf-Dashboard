@@ -5,6 +5,7 @@ import * as d3 from 'd3';
 import { ChevronDown, Calendar, Layers, Activity, Search, Check, Download, Camera } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
 import html2canvas from 'html2canvas';
+import { expandContiguousYmdDates, formatYmdDisplay } from '../lib/dateSeries.mjs';
 
 const COLORS = ['#74FA93', '#cedc28', '#00937b', '#EF4444', '#14a6d9', '#10B981', '#eef7f5', '#14a6d9'];
 
@@ -120,7 +121,7 @@ export default function CampaignView({ adData, plannedData = [], exRate = 1, exS
       d => chartPhases.length === 1 && chartPhases[0] === 'All Phases' ? 'All Phases' : (chartPhases.includes(d.phase) ? d.phase : 'Other')
     );
     
-    const dates = Array.from(rolled.keys()).sort();
+    const dates = expandContiguousYmdDates(Array.from(rolled.keys()));
     return dates.map(date => {
       const dateMap = rolled.get(date);
       const row = { date };
@@ -145,7 +146,7 @@ export default function CampaignView({ adData, plannedData = [], exRate = 1, exS
         }
       });
       return row;
-    }).sort((a,b) => new Date(a.date) - new Date(b.date));
+    });
   }, [campaignData, chartPhases]);
 
   // 3. Extract Phases and Channels with their min/max dates and bursts
@@ -1071,10 +1072,8 @@ export default function CampaignView({ adData, plannedData = [], exRate = 1, exS
                     <XAxis 
                       dataKey="date" 
                       tick={{ fill: '#eef7f5', fontSize: 10 }} 
-                      tickFormatter={(val) => {
-                        const d = new Date(val);
-                        return `${d.getDate()} ${d.toLocaleString('en-US', { month: 'short' })}`;
-                      }}
+                      minTickGap={28}
+                      tickFormatter={(val) => formatYmdDisplay(val)}
                       stroke="#cedc28" 
                       opacity={0.5} 
                     />
@@ -1095,10 +1094,7 @@ export default function CampaignView({ adData, plannedData = [], exRate = 1, exS
                         name === 'Spend' ? `${exSym}${d3.format(",.2f")(value * exRate)}` : d3.format(",")(value),
                         name
                       ]}
-                      labelFormatter={(label) => {
-                        const d = new Date(label);
-                        return `${d.getDate()} ${d.toLocaleString('en-US', { month: 'short' })} ${d.getFullYear()}`;
-                      }}
+                      labelFormatter={(label) => formatYmdDisplay(label, { includeYear: true })}
                     />
                     {chartPhases.map((p, idx) => (
                       <Line 

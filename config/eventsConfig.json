@@ -1,7 +1,7 @@
 {
-  "version": "v1.0.655",
-  "lastUpdated": "2026-12-01T09:35:47.794Z",
-  "updatedBy": "Admin Sync",
+  "version": "v1.0.661",
+  "lastUpdated": "2026-12-02T08:57:34.340Z",
+  "updatedBy": "Automated Test Cleanup",
   "events": [
     {
       "id": "gsts-26",
@@ -30,7 +30,12 @@
         "x": true
       },
       "fieldAliases": {},
-      "autoPublishDate": ""
+      "autoPublishDate": "",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "saif-26",
@@ -57,7 +62,12 @@
       },
       "business": "B2B",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "kog-26",
@@ -84,7 +94,12 @@
       },
       "business": "derive",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "black-hat",
@@ -111,7 +126,12 @@
       },
       "business": "B2B",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "smlc-26",
@@ -138,7 +158,12 @@
       },
       "status": "active",
       "visibility": "public",
-      "business": "B2B"
+      "business": "B2B",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "idws-26",
@@ -165,7 +190,12 @@
       },
       "business": "B2B",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "bio-cphi-main",
@@ -192,7 +222,12 @@
       },
       "business": "B2B",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "cphi-li",
@@ -219,7 +254,12 @@
       },
       "business": "B2B",
       "status": "active",
-      "visibility": "public"
+      "visibility": "public",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": ""
     },
     {
       "id": "leap-east-26",
@@ -235,7 +275,7 @@
       "plannedType": "standard",
       "launchDate": "2026-07-01",
       "startDate": "",
-      "endDate": "",
+      "endDate": "2026-11-26",
       "dateFilterMode": "none",
       "eventType": "Both",
       "description": "",
@@ -254,6 +294,41 @@
       "closedAt": "2026-12-01T09:35:47.794Z",
       "nextLaunchDate": "",
       "nextEditionStartDate": ""
+    },
+    {
+      "id": "leap-east-27",
+      "name": "Leap East 27",
+      "sourceName": "Leap East 26",
+      "portfolio": "P1",
+      "enabled": true,
+      "status": "active",
+      "visibility": "public",
+      "sheetType": "combined",
+      "gid": "1617019591",
+      "plannedGid": "",
+      "plannedType": "standard",
+      "launchDate": "2027-07-01",
+      "startDate": "2026-11-27",
+      "endDate": "",
+      "dateFilterMode": "min-date",
+      "eventType": "Both",
+      "description": "Leap East 2027 (Shared Sheet GID 1617019591)",
+      "channelFilters": {
+        "meta": true,
+        "google": true,
+        "linkedin": true,
+        "tiktok": true,
+        "x": true
+      },
+      "fieldAliases": {},
+      "autoPublishDate": "",
+      "business": "B2B",
+      "isClosed": false,
+      "datesLocked": false,
+      "closedAt": "",
+      "nextLaunchDate": "",
+      "nextEditionStartDate": "",
+      "forceEventName": true
     }
   ]
 }

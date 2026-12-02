@@ -49,6 +49,17 @@ import {
   assignCountdownWeeksAndTimelines
 } from '../lib/weekTimeline.mjs';
 import {
+  expandContiguousYmdDates,
+  buildContiguousDailySeries,
+  formatYmdDisplay,
+  formatYmdFromDate,
+  parseYmdToUtc
+} from '../lib/dateSeries.mjs';
+import {
+  dayBeforeYmd,
+  reconcileAndValidateEvents
+} from '../lib/eventEditionRules.mjs';
+import {
   analyzeConnectedApis,
   updateCircuitBreakerState,
   getCircuitBreakerState,
@@ -1602,6 +1613,151 @@ function testPostEventAndNextEditionWeeks() {
   assert(!bioTl['BIO 26'].some(t => t.week === "W3 '26" || t.week === "W2 '26"), 'Does not invent trailing zero-activity weeks (W3/W2) after BIO 26 stopped delivering on Nov 12');
 }
 
+function testDailyDateGapFilling() {
+  console.log('\n[19/19] Testing Daily Chart Date Gap Filling & Shared-Sheet Edition Mapping...');
+
+  // 1. Short range contiguous expansion
+  const shortSpan = expandContiguousYmdDates(['2026-07-30', '2026-07-28']);
+  assert(shortSpan.length === 3 && shortSpan[1] === '2026-07-29', 'expandContiguousYmdDates fills missing middle day and sorts chronologically');
+
+  // 2. Jul-Nov inactivity gap (e.g. LEAP EAST 26 inactive from Jul 28 -> Dec 2)
+  const sparseMap = new Map([
+    ['2026-07-28', { key: '2026-07-28', spend: 120, impressions: 5000 }],
+    ['2026-12-02', { key: '2026-12-02', spend: 45, impressions: 26 }],
+  ]);
+  const contiguous = buildContiguousDailySeries(sparseMap, (ymd) => ({
+    key: ymd,
+    spend: 0,
+    impressions: 0,
+  }));
+  assert(contiguous.length === 128, `Jul 28 -> Dec 2 yields 128 contiguous calendar days (got ${contiguous.length})`);
+  const augRow = contiguous.find(r => r.key === '2026-08-15');
+  const octRow = contiguous.find(r => r.key === '2026-10-15');
+  const novRow = contiguous.find(r => r.key === '2026-11-15');
+  assert(augRow && augRow.spend === 0 && octRow && octRow.spend === 0 && novRow && novRow.spend === 0, 'Missing Jul-Nov dates are filled with 0 spend');
+  assert(contiguous[0].spend === 120 && contiguous[contiguous.length - 1].spend === 45, 'Active start and end date metrics remain intact');
+  assert(formatYmdDisplay('2026-07-28') === 'Jul 28', 'formatYmdDisplay formats short axis label cleanly');
+  assert(formatYmdDisplay('2026-12-02', { includeYear: true }) === 'Dec 2, 2026', 'formatYmdDisplay includes year in tooltip mode');
+
+  // 3. Verify all daily chart surfaces wire contiguous date helpers + shared-sheet forceEventName support
+  const pageSrc = fs.readFileSync('app/page.jsx', 'utf-8');
+  const campaignSrc = fs.readFileSync('app/CampaignView.jsx', 'utf-8');
+  const channelSrc = fs.readFileSync('app/ChannelView.jsx', 'utf-8');
+  const marketSrc = fs.readFileSync('app/MarketView.jsx', 'utf-8');
+  const customSrc = fs.readFileSync('app/CustomView.jsx', 'utf-8');
+  const eventsAdminSrc = fs.readFileSync('app/components/EventsAdmin.jsx', 'utf-8');
+
+  assert(pageSrc.includes('buildContiguousDailySeries'), 'app/page.jsx wires buildContiguousDailySeries for Overview and Event View daily charts');
+  assert(campaignSrc.includes('expandContiguousYmdDates'), 'app/CampaignView.jsx wires expandContiguousYmdDates for DAILY PROGRESS chart');
+  assert(channelSrc.includes('expandContiguousYmdDates'), 'app/ChannelView.jsx wires expandContiguousYmdDates for Channel daily chart');
+  assert(marketSrc.includes('expandContiguousYmdDates'), 'app/MarketView.jsx wires expandContiguousYmdDates for Market daily chart');
+  assert(customSrc.includes('buildContiguousDailySeries'), 'app/CustomView.jsx wires buildContiguousDailySeries for Custom View daily chart');
+  assert(pageSrc.includes('hasSharedGidStartDate') && pageSrc.includes('forceEventName'), 'app/page.jsx supports forceEventName & automatic shared-GID edition isolation');
+  assert(eventsAdminSrc.includes('forceEventName'), 'app/components/EventsAdmin.jsx exposes forceEventName toggle and resets cycle fields on duplicate');
+}
+
+function testEditionOverlapAndTransitionRules() {
+  console.log('\n[20/20] Testing Event Date Overlap Validation, Auto-Closure & Post-Event Handoff...');
+
+  // 1. Adding Leap East 27 on shared GID 1617019591 automatically closes prior edition, caps endDate to dayBefore(2026-11-27), and enables forceEventName
+  const unclosedPrior = {
+    id: 'leap-east-26',
+    name: 'Leap East 26',
+    sourceName: 'Leap East 26',
+    gid: '1617019591',
+    enabled: true,
+    status: 'active',
+    launchDate: '2026-07-01',
+    startDate: '',
+    endDate: '',
+    isClosed: false,
+    nextLaunchDate: '2027-07-01',
+    nextEditionStartDate: '2026-12-01'
+  };
+  const newEdition27 = {
+    id: 'leap-east-27',
+    name: 'Leap East 27',
+    sourceName: 'Leap East 26',
+    gid: '1617019591',
+    enabled: true,
+    status: 'admin_only',
+    launchDate: '2027-07-01',
+    startDate: '2026-11-27',
+    endDate: '',
+    forceEventName: false
+  };
+  const reconciled = reconcileAndValidateEvents([unclosedPrior, newEdition27], {
+    autoResolveTransitions: true,
+    nowIso: '2026-12-02T00:00:00.000Z'
+  });
+  assert(reconciled.valid, `Sequential edition handoff is valid: ${reconciled.errors.join('; ')}`);
+  const updated26 = reconciled.events.find(e => e.id === 'leap-east-26');
+  const updated27 = reconciled.events.find(e => e.id === 'leap-east-27');
+  assert(updated26.isClosed === true && updated26.datesLocked === true, 'Prior edition is automatically marked closed and locked');
+  assert(updated26.endDate === '2026-11-26', `Prior edition endDate auto-caps to dayBefore(2026-11-27) -> 2026-11-26 (got ${updated26.endDate})`);
+  assert(updated26.nextLaunchDate === '' && updated26.nextEditionStartDate === '', 'Clears inline nextLaunchDate/nextEditionStartDate when separate 2027 card owns the cycle');
+  assert(updated27.forceEventName === true, 'Automatically sets forceEventName on the new edition sharing the same GID');
+
+  // 2. Post-event gap between prior endDate (e.g. 2026-07-31) and new edition startDate (2026-11-27) is closed automatically
+  const gappedPrior = {
+    ...unclosedPrior,
+    isClosed: true,
+    endDate: '2026-07-31',
+    nextLaunchDate: '',
+    nextEditionStartDate: ''
+  };
+  const reconciledGap = reconcileAndValidateEvents([gappedPrior, newEdition27], { autoResolveTransitions: true });
+  assert(reconciledGap.valid, 'Gap between prior endDate and next startDate resolves cleanly');
+  assert(
+    reconciledGap.events.find(e => e.id === 'leap-east-26').endDate === '2026-11-26',
+    'Extends prior endDate to 2026-11-26 so post-event rows before 2026-11-27 remain in Post Event 2026'
+  );
+
+  // 3. Verify Post Event 2026 updates cleanly when Leap East 27 starts Nov 27, 2026
+  const splitRows = [
+    { eventNameDB: 'LEAP EAST 26', date: '2026-07-01', dateObj: new Date('2026-07-01'), impressions: 1000, cost: 100 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-08-15', dateObj: new Date('2026-08-15'), impressions: 400, cost: 50 },
+    { eventNameDB: 'LEAP EAST 26', date: '2026-11-26', dateObj: new Date('2026-11-26'), impressions: 100, cost: 20 },
+    { eventNameDB: 'Leap East 27', date: '2026-11-27', dateObj: new Date('2026-11-27'), impressions: 500, cost: 150 },
+    { eventNameDB: 'Leap East 27', date: '2026-12-01', dateObj: new Date('2026-12-01'), impressions: 600, cost: 180 },
+  ];
+  const timelines = assignCountdownWeeksAndTimelines(
+    splitRows,
+    [updated26, updated27],
+    {},
+    new Date('2026-12-02')
+  );
+  assert(splitRows[0].weekDB === "W0 '26", 'Jul 1, 2026 launch stays W0 \'26 on Leap East 26');
+  assert(splitRows[1].weekDB === 'Post Event 2026' && splitRows[2].weekDB === 'Post Event 2026', 'Aug-Nov 26 rows between launchDate and 2026-11-27 belong to Post Event 2026');
+  assert(splitRows[3].weekDB === "W31 '27" && splitRows[4].weekDB === "W30 '27", `Nov 27+ rows move cleanly into Leap East 27 countdown (${splitRows[3].weekDB}, ${splitRows[4].weekDB})`);
+  assert(Array.isArray(timelines['Leap East 27']) && timelines['Leap East 27'][0].week === "W31 '27", 'Leap East 27 timeline starts at W31 \'27');
+
+  // 4. Rejects hard overlaps & invalid self-dates
+  const unboundedDup = reconcileAndValidateEvents([
+    { id: 'e1', name: 'Event 1', gid: '999', enabled: true, status: 'active', launchDate: '2026-05-01' },
+    { id: 'e2', name: 'Event 2', gid: '999', enabled: true, status: 'active', launchDate: '2027-05-01' },
+  ], { autoResolveTransitions: true });
+  assert(!unboundedDup.valid, 'Rejects two active shared-GID events without startDate/endDate slicing');
+
+  const earlyOverlap = reconcileAndValidateEvents([
+    unclosedPrior,
+    { ...newEdition27, startDate: '2026-06-15' }
+  ], { autoResolveTransitions: true });
+  assert(!earlyOverlap.valid, 'Rejects new edition whose startDate falls on/before prior edition launchDate');
+
+  const invertedSelf = reconcileAndValidateEvents([
+    { id: 'bad', name: 'Bad Event', gid: '123', enabled: true, status: 'active', startDate: '2026-12-01', endDate: '2026-11-01', launchDate: '2026-10-01' }
+  ]);
+  assert(!invertedSelf.valid && invertedSelf.errors.length >= 2, 'Catches startDate > endDate and startDate > launchDate');
+
+  const channelSplitOk = reconcileAndValidateEvents([
+    { id: 'meta-only', name: 'Meta Only', gid: '777', enabled: true, status: 'active', channelFilters: { meta: true, google: false, linkedin: false, tiktok: false, x: false } },
+    { id: 'li-only', name: 'LinkedIn Only', gid: '777', enabled: true, status: 'active', channelFilters: { meta: false, google: false, linkedin: true, tiktok: false, x: false } },
+  ]);
+  assert(channelSplitOk.valid, 'Allows disjoint channel splits on the same sheet GID');
+  assert(dayBeforeYmd('2026-11-27') === '2026-11-26', 'dayBeforeYmd handles calendar subtraction cleanly');
+}
+
 // -------------------------------------------------------------
 // MAIN TEST RUNNER
 // -------------------------------------------------------------
@@ -1628,6 +1784,8 @@ async function runAllTests() {
   testFeatureControlsLogic();
   testAdDataFilterSafety();
   testPostEventAndNextEditionWeeks();
+  testDailyDateGapFilling();
+  testEditionOverlapAndTransitionRules();
 
   // Check if local dev server is running before attempting API integration tests
   try {
