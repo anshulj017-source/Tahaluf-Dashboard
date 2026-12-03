@@ -1856,6 +1856,91 @@ test('sheets route serves stale snapshot immediately with background revalidatio
   await new Promise(r => setTimeout(r, 20));
 });
 
+test('newer bundled eventsConfig and dashboardFeatures reconcile stale Firestore docs instead of reverting live editions', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tahaluf-reconcile-'));
+  try {
+    await fs.mkdir(path.join(tempDir, 'config'), { recursive: true });
+    const bundledEventsCfg = {
+      version: 'v1.0.662',
+      lastUpdated: '2026-12-02T10:15:18.050Z',
+      updatedBy: 'Admin Sync',
+      events: [{ id: 'leap-east-27', name: 'LEAP EAST 27', portfolio: 'P1', gid: '1617019591', enabled: true, status: 'active', visibility: 'public' }]
+    };
+    await fs.writeFile(path.join(tempDir, 'config', 'eventsConfig.json'), JSON.stringify(bundledEventsCfg, null, 2));
+    await fs.writeFile(path.join(tempDir, 'config', 'eventsHistory.json'), JSON.stringify([], null, 2));
+
+    let firestoreEventsDoc = {
+      config: {
+        version: 'v1.0.649',
+        lastUpdated: '2026-11-30T11:47:07.680Z',
+        events: [{ id: 'leap-east-26', name: 'Leap East 26', gid: '1617019591', enabled: true, status: 'active', visibility: 'public' }]
+      },
+      history: []
+    };
+    let syncedEventsToFirestore = null;
+    const eventsMod = await loadInstrumentedModule('../lib/eventsConfig.js', {
+      './firebaseAdmin.js': {
+        getFirebaseAdmin: () => ({
+          adminDb: {
+            collection: () => ({
+              doc: () => ({
+                get: async () => ({ exists: true, data: () => structuredClone(firestoreEventsDoc) }),
+                set: async next => { syncedEventsToFirestore = next; firestoreEventsDoc = structuredClone(next); }
+              })
+            })
+          }
+        })
+      }
+    }, { process: { env: { VERCEL: '1' }, cwd: () => tempDir } });
+
+    const activeCfg = await eventsMod.getEventsConfig();
+    assert.equal(activeCfg.version, 'v1.0.662', 'Replaces stale Firestore v1.0.649 with newer bundled v1.0.662');
+    assert.ok(activeCfg.events.some(e => e.id === 'leap-east-27'), 'Restores LEAP EAST 27 even when Firestore held stale Nov 30 snapshot');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(syncedEventsToFirestore?.config?.version, 'v1.0.662', 'Heals Firestore up to newer bundled events version');
+
+    // When Firestore becomes strictly newer via UI save, Firestore wins over bundled
+    firestoreEventsDoc = {
+      config: { version: 'v1.0.663', lastUpdated: '2026-12-03T12:00:00.000Z', events: [...bundledEventsCfg.events, { id: 'cphi-27', name: 'CPHI 27', portfolio: 'P3' }] },
+      history: []
+    };
+    eventsMod.invalidateEventsCache();
+    const newerCfg = await eventsMod.getEventsConfig();
+    assert.equal(newerCfg.version, 'v1.0.663', 'Strictly newer Firestore config wins cleanly over bundled');
+
+    // Verify adminSettingsStore reconciles stale Firestore revision 4 up to bundled revision 15
+    await fs.writeFile(path.join(tempDir, 'config', 'dashboardFeatures.json'), JSON.stringify({
+      revision: 15,
+      updatedAt: '2026-12-02T10:15:21.351Z',
+      modes: { healthAlertPopup: 'disabled' }
+    }, null, 2));
+    let firestoreFeaturesDoc = { revision: 4, updatedAt: '2026-11-20T07:20:52.665Z', modes: { healthAlertPopup: 'public' } };
+    let healedFeatures = null;
+    const settingsMod = await loadInstrumentedModule('../lib/adminSettingsStore.mjs', {
+      './firebaseAdmin.js': {
+        getFirebaseAdmin: () => ({
+          adminDb: {
+            collection: () => ({
+              doc: () => ({
+                get: async () => ({ exists: true, data: () => structuredClone(firestoreFeaturesDoc) }),
+                set: async next => { healedFeatures = next; firestoreFeaturesDoc = structuredClone(next); }
+              })
+            })
+          }
+        })
+      }
+    }, { process: { env: { VERCEL: '1' }, cwd: () => tempDir } });
+
+    const featCfg = await settingsMod.readAdminSetting('dashboardFeatures', { modes: { healthAlertPopup: 'admin_only' } });
+    assert.equal(featCfg.revision, 15, 'Replaces stale Firestore revision 4 with bundled revision 15');
+    assert.equal(featCfg.modes.healthAlertPopup, 'disabled');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(healedFeatures?.revision, 15, 'Heals Firestore features revision up to 15');
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 test('global switches filter cached category findings without hiding sheet availability issues', () => {
   const validation = dimensionRules.checkDimensionRows(d3.csvFormat([{ ...validDimensionRow(), Channel: 'bad' }]), dimensionContext());
   const source = {
